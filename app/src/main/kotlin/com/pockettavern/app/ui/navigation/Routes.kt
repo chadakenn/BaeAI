@@ -108,6 +108,9 @@ sealed class Route {
     data object ImageGenSettings : Route()
 
     @Serializable
+    data object ImageStudio : Route()
+
+    @Serializable
     data class ExtensionPanel(val extensionId: String) : Route()
 
     @Serializable
