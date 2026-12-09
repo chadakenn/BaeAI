@@ -1,7 +1,11 @@
 package com.pockettavern.app.data.repository
 
+import com.pockettavern.app.data.local.ImageJobStore
+import com.pockettavern.app.data.local.PendingImageJob
 import com.pockettavern.app.data.local.SettingsDataStore
+import com.pockettavern.app.data.remote.imagegen.GpuCoordinator
 import com.pockettavern.app.data.remote.imagegen.ImageGenBackend
+import com.pockettavern.app.data.remote.imagegen.ZImageTurboSupport
 import com.pockettavern.app.domain.model.*
 import com.pockettavern.app.util.DebugLogger
 import kotlinx.coroutines.flow.Flow
@@ -12,7 +16,10 @@ import javax.inject.Singleton
 @Singleton
 class ImageGenRepository @Inject constructor(
     private val backends: Map<ImageGenBackendType, @JvmSuppressWildcards ImageGenBackend>,
-    private val settingsDataStore: SettingsDataStore
+    private val settingsDataStore: SettingsDataStore,
+    private val gpuCoordinator: GpuCoordinator,
+    private val turboSupport: ZImageTurboSupport,
+    private val imageJobStore: ImageJobStore
 ) {
     suspend fun getActiveBackend(): ImageGenBackend? {
         val config = settingsDataStore.getImageGenConfig()
@@ -51,6 +58,21 @@ class ImageGenRepository @Inject constructor(
         return backend.getModels()
     }
 
+    /**
+     * Applies turbo-friendly sampling defaults when the selected checkpoint looks like Z-Image Turbo.
+     * Existing SDXL models keep their configured steps/CFG.
+     */
+    suspend fun applyModelDefaults(params: ForgeGenerationParams): ForgeGenerationParams {
+        val config = settingsDataStore.getImageGenConfig()
+        val info = turboSupport.classify(config.sdModel)
+        return if (info.isTurbo) {
+            params.copy(
+                steps = info.recommendedSteps,
+                cfgScale = info.recommendedCfg
+            )
+        } else params
+    }
+
     fun generateImageWithProgress(params: ForgeGenerationParams): Flow<GenerationState> = flow {
         val config = settingsDataStore.getImageGenConfig()
         DebugLogger.log("ImageGen: activeBackend=${config.activeBackend}")
@@ -60,9 +82,28 @@ class ImageGenRepository @Inject constructor(
             emit(GenerationState.Error("No image generation backend configured"))
             return@flow
         }
-        DebugLogger.log("ImageGen: dispatching to ${backend.type}")
-        backend.generate(params).collect { emit(it) }
+
+        // Optional GPU coordination for shared 12GB VRAM.
+        val prep = gpuCoordinator.prepareForImageGeneration(unloadOllama = true)
+        if (prep is Result.Error) {
+            emit(GenerationState.Error(prep.exception.message ?: "GPU busy"))
+            return@flow
+        }
+
+        try {
+            val adjusted = applyModelDefaults(params)
+            DebugLogger.log("ImageGen: dispatching to ${backend.type} (turbo=${turboSupport.classify(config.sdModel).isTurbo})")
+            backend.generate(adjusted).collect { state ->
+                // Persist prompt IDs when the backend surfaces them (future extension).
+                // Current recovery relies on ImageJobStore entries created by callers that have the ID.
+                emit(state)
+            }
+        } finally {
+            gpuCoordinator.releaseImageSlot()
+        }
     }
+
+    fun pendingJobs(): List<PendingImageJob> = imageJobStore.load()
 
     suspend fun interrupt(): Result<Unit> {
         val backend = getActiveBackend()
