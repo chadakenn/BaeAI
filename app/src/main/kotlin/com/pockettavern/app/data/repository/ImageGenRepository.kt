@@ -4,6 +4,7 @@ import com.pockettavern.app.data.local.ImageJobStore
 import com.pockettavern.app.data.local.PendingImageJob
 import com.pockettavern.app.data.local.SettingsDataStore
 import com.pockettavern.app.data.remote.imagegen.GpuCoordinator
+import com.pockettavern.app.data.remote.imagegen.ComfyUiBackend
 import com.pockettavern.app.data.remote.imagegen.ImageGenBackend
 import com.pockettavern.app.data.remote.imagegen.ZImageTurboSupport
 import com.pockettavern.app.domain.model.*
@@ -89,7 +90,25 @@ class ImageGenRepository @Inject constructor(
         }
     }
 
-    fun pendingJobs(): List<PendingImageJob> = imageJobStore.load()
+    suspend fun pendingJobs(): List<PendingImageJob> = withContext(kotlinx.coroutines.Dispatchers.IO) { imageJobStore.load() }
+
+    fun recoverImage(job: PendingImageJob): Flow<GenerationState> = flow {
+        val backend = getBackend(ImageGenBackendType.COMFYUI) as? ComfyUiBackend
+        if (backend == null) {
+            emit(GenerationState.Error("ComfyUI backend unavailable"))
+            return@flow
+        }
+        val prep = gpuCoordinator.prepareForImageGeneration(unloadOllama = false)
+        if (prep is Result.Error) {
+            emit(GenerationState.Error(prep.exception.message ?: "Image generation busy"))
+            return@flow
+        }
+        try {
+            backend.recover(job).collect { emit(it) }
+        } finally {
+            withContext(NonCancellable) { gpuCoordinator.releaseImageSlot() }
+        }
+    }
 
     suspend fun interrupt(): Result<Unit> {
         val backend = getActiveBackend()
