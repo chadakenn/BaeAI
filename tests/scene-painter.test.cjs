@@ -114,3 +114,35 @@ test('reference mode does not silently fall back if avatar is missing', async ()
   f.start(1); await f.flush();
   assert.equal(f.requests.length, 0);
 });
+
+
+test('scene memory carries established location into later requests', async () => {
+  const f = fixture('{"location":"couch","outfit":"pink pajamas"}');
+  f.start(1); await f.flush(); f.finishImage(); await f.flush();
+  f.context.recentMessages.push({index:3,text:'Another angle',isUser:true});
+  f.start(3); await f.flush();
+  const snap = JSON.parse(f.hidden[1].split('\nSnapshot:\n')[1]);
+  assert.equal(snap.priorScene.location,'couch');
+  assert.equal(snap.priorScene.outfit,'pink pajamas');
+  f.finishImage(); await f.flush();
+});
+
+test('edited history invalidates remembered scene', async () => {
+  const f = fixture('{"location":"couch"}');
+  f.start(1); await f.flush(); f.finishImage(); await f.flush();
+  f.context.recentMessages[0].text = 'I was actually in the kitchen.';
+  f.start(2); await f.flush();
+  const snap = JSON.parse(f.hidden[1].split('\nSnapshot:\n')[1]);
+  assert.equal(snap.priorScene,null);
+  f.finishImage(); await f.flush();
+});
+
+test('different chat cannot inherit scene memory', async () => {
+  const f = fixture('{"location":"couch"}');
+  f.start(1); await f.flush(); f.finishImage(); await f.flush();
+  f.context.chatFileName='chat-b'; f.callbacks.chat();
+  f.start(2); await f.flush();
+  const snap = JSON.parse(f.hidden[1].split('\nSnapshot:\n')[1]);
+  assert.equal(snap.priorScene,null);
+  f.finishImage(); await f.flush();
+});
