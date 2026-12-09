@@ -31,7 +31,7 @@
         negativePrompt:    'blurry, low quality, deformed, bad anatomy, text, watermark',
         promptPrefix:      '',     // prepended to every prompt (e.g. Pony XL quality tags)
         artStyleByChar:    {},
-        portraitImg2Img:   true,   // use character avatar as img2img source for portraits
+        useAvatarReference: false, // explicit opt-in; selected server retains the uploaded image
         denoisingStrength: 0.55    // 0.0 = identical, 1.0 = ignore source image
     };
 
@@ -46,7 +46,7 @@
         if (s.negativePrompt      === undefined) s.negativePrompt      = DEFAULT_SETTINGS.negativePrompt;
         if (s.promptPrefix        === undefined) s.promptPrefix        = DEFAULT_SETTINGS.promptPrefix;
         if (!s.artStyleByChar)                   s.artStyleByChar      = {};
-        if (s.portraitImg2Img     === undefined) s.portraitImg2Img     = DEFAULT_SETTINGS.portraitImg2Img;
+        if (s.useAvatarReference === undefined) s.useAvatarReference = DEFAULT_SETTINGS.useAvatarReference;
         if (s.denoisingStrength   === undefined) s.denoisingStrength   = DEFAULT_SETTINGS.denoisingStrength;
         return s;
     }
@@ -211,11 +211,15 @@
             var details = keys.map(function(key) { return scene[key] || ''; }).filter(Boolean);
             if (!details.length) { finish(); return; }
             var prompt = [style, prefix].concat(details).filter(Boolean).join(', ');
-            if (mode === 'portrait' && s.portraitImg2Img) {
+            if (mode === 'portrait' && s.useAvatarReference) {
                 var avatar = PT.getCharacterAvatar();
                 if (avatar) {
                     options.sourceImageBase64 = avatar;
                     options.denoisingStrength = s.denoisingStrength;
+                } else {
+                    PT.log('[ScenePainter] Reference enabled but no avatar available');
+                    finish();
+                    return;
                 }
             }
             PT.setStatus('Generating conversation image...');
@@ -291,7 +295,8 @@
                 { key: 'prefix',    label: 'Prompt Prefix (model tags)',                   value: s.promptPrefix || '' },
                 { key: 'style',     label: 'Art Style',                                    value: currentStyle },
                 { key: 'negative',  label: 'Negative Prompt',                              value: s.negativePrompt || '' },
-                { key: 'denoising', label: 'Portrait Denoising (0.0–1.0)',            value: String(s.denoisingStrength) }
+                { key: 'reference', label: 'Use avatar as reference (server retains upload)', type: 'select', options: ['Off', 'On'], value: s.useAvatarReference ? 'On' : 'Off' },
+                { key: 'denoising', label: 'Reference variation (0.05–0.95)',            value: String(s.denoisingStrength) }
             ]);
         }).then(function (result) {
             if (!result) return;
@@ -309,8 +314,9 @@
                 if (result.negative !== undefined)         s.negativePrompt           = result.negative.trim();
             }
 
+            if (result.reference !== undefined) s.useAvatarReference = result.reference === 'On';
             var d = parseFloat(result.denoising);
-            if (!isNaN(d) && d >= 0 && d <= 1) {
+            if (!isNaN(d) && d >= 0.05 && d <= 0.95) {
                 s.denoisingStrength = d;
             }
 
