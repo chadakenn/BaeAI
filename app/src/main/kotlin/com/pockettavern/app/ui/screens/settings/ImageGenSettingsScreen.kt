@@ -77,6 +77,17 @@ fun ImageGenSettingsScreen(
                     if (showProfiles) IdentityProfilesPanel()
                 }
             }
+            if (config.activeBackendType == ImageGenBackendType.COMFYUI) {
+                item {
+                    ImageGenSectionCard {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Unload dedicated Ollama model before images", modifier = Modifier.weight(1f))
+                            Switch(checked = config.unloadDedicatedOllamaBeforeImage, onCheckedChange = viewModel::updateGpuUnload)
+                        }
+                        Text("Optional: free VRAM on a shared GPU. Enable only if your selected Ollama model is dedicated to BaeAI and no other clients are using it. Chat may take longer to resume. Requires Ollama port 11434 on the same host as ComfyUI.", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
             // ── Backend Selector ─────────────────────────────────────
             item {
                 ImageGenSectionCard {
