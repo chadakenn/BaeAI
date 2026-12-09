@@ -215,7 +215,7 @@ class ComfyUiBackend(
                 height = params.height,
                 steps = params.steps,
                 cfgScale = params.cfgScale,
-                sampler = config.sampler.lowercase().replace(" ", "_"),
+                sampler = params.sampler.lowercase().replace(" ", "_"),
                 checkpoint = config.sdModel,
                 seed = seed,
                 reference = reference,
