@@ -20,7 +20,6 @@ class ImageGenRepository @Inject constructor(
     private val backends: Map<ImageGenBackendType, @JvmSuppressWildcards ImageGenBackend>,
     private val settingsDataStore: SettingsDataStore,
     private val gpuCoordinator: GpuCoordinator,
-    private val turboSupport: ZImageTurboSupport,
     private val imageJobStore: ImageJobStore
 ) {
     suspend fun getActiveBackend(): ImageGenBackend? {
@@ -60,21 +59,6 @@ class ImageGenRepository @Inject constructor(
         return backend.getModels()
     }
 
-    /**
-     * Applies turbo-friendly sampling defaults when the selected checkpoint looks like Z-Image Turbo.
-     * Existing SDXL models keep their configured steps/CFG.
-     */
-    suspend fun applyModelDefaults(params: ForgeGenerationParams): ForgeGenerationParams {
-        val config = settingsDataStore.getImageGenConfig()
-        val info = turboSupport.classify(config.sdModel)
-        return if (info.isTurbo) {
-            params.copy(
-                steps = info.recommendedSteps,
-                cfgScale = info.recommendedCfg
-            )
-        } else params
-    }
-
     fun generateImageWithProgress(params: ForgeGenerationParams): Flow<GenerationState> = flow {
         val config = settingsDataStore.getImageGenConfig()
         DebugLogger.log("ImageGen: activeBackend=${config.activeBackend}")
@@ -94,7 +78,7 @@ class ImageGenRepository @Inject constructor(
 
         try {
             val adjusted = params
-            DebugLogger.log("ImageGen: dispatching to ${backend.type} (turbo=${turboSupport.classify(config.sdModel).isTurbo})")
+            DebugLogger.log("ImageGen: dispatching to ${backend.type} (turbo=${ZImageTurboSupport.isTurbo(config.sdModel)})")
             backend.generate(adjusted).collect { state ->
                 // Persist prompt IDs when the backend surfaces them (future extension).
                 // Current recovery relies on ImageJobStore entries created by callers that have the ID.
