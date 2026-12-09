@@ -11,7 +11,7 @@ The app serializes its own image jobs and releases the slot on cancellation. It 
 ## Recovery
 The ComfyUI backend stores acknowledged prompt IDs in app-private atomic storage scoped to the server URL, then polls the original job. A repository recovery API allows retrieving that job without POSTing a new prompt. Terminal server errors and successfully delivered images remove the record. Pending records are retained after connection errors, cancellation or timeout. Recovery requires the original configured server and its retained history.
 
-The recovery API is not yet connected to the Studio UI. An ambiguous submission where the server accepts a POST but no ID reaches the client cannot be recovered automatically. No recovered image is automatically inserted into chat.
+Image Studio lists pending jobs and supports explicit recovery to its private gallery. Recovered images are saved before the pending record is cleared. An ambiguous submission where the server accepts a POST but no ID reaches the client cannot be recovered automatically. No recovered image is automatically inserted into chat.
 
 ## Validation
 Android compilation and live ComfyUI tests are required. This document describes the implementation, not a verified device or server result.
