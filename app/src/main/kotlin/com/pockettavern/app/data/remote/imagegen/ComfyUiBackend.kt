@@ -2,6 +2,8 @@ package com.pockettavern.app.data.remote.imagegen
 
 import android.util.Base64
 import com.pockettavern.app.data.local.SettingsDataStore
+import com.pockettavern.app.data.local.ImageJobStore
+import com.pockettavern.app.data.local.PendingImageJob
 import com.pockettavern.app.domain.model.ForgeGenerationParams
 import com.pockettavern.app.domain.model.GenerationState
 import com.pockettavern.app.domain.model.ImageGenBackendType
@@ -25,7 +27,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 
 class ComfyUiBackend(
     private val httpClient: OkHttpClient,
-    private val settingsDataStore: SettingsDataStore
+    private val settingsDataStore: SettingsDataStore,
+    private val imageJobStore: ImageJobStore
 ) : ImageGenBackend {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -251,7 +254,48 @@ class ComfyUiBackend(
             val jobId = json.parseToJsonElement(responseBody).jsonObject["prompt_id"]
                 ?.jsonPrimitive?.contentOrNull ?: error("No prompt_id returned")
             promptId = jobId
-            stage = "Checking generation history"
+            val pending = PendingImageJob(promptId = jobId, baseUrl = baseUrl)
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { imageJobStore.save(pending) }
+            stage = "Recovering generation result"
+            deliverJob(pending) { emit(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val job = promptId?.let { " (job $it)" }.orEmpty()
+            emit(GenerationState.Error("$stage$job: ${e.message ?: "Generation failed"}"))
+        }
+    }
+
+    private class TerminalImageJobException(message: String) : IOException(message)
+
+    private suspend fun deliverJob(job: PendingImageJob, deliver: suspend (GenerationState) -> Unit) {
+        val image = try {
+            awaitImage(job.baseUrl, job.promptId)
+        } catch (e: TerminalImageJobException) {
+            withContext(Dispatchers.IO) { imageJobStore.remove(job.promptId, job.baseUrl) }
+            throw e
+        }
+        deliver(GenerationState.Complete(imageBase64 = image))
+        withContext(Dispatchers.IO) { imageJobStore.remove(job.promptId, job.baseUrl) }
+    }
+
+    /** Explicit recovery returns an image to the requesting screen, never to an arbitrary chat. */
+    fun recover(job: PendingImageJob): Flow<GenerationState> = flow {
+        emit(GenerationState.Starting)
+        try {
+            require(job.baseUrl == getBaseUrl()) { "Restore the original ComfyUI server URL first" }
+            require(withContext(Dispatchers.IO) { imageJobStore.load().any { it.promptId == job.promptId && it.baseUrl == job.baseUrl } }) {
+                "This image job is no longer pending"
+            }
+            deliverJob(job) { emit(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emit(GenerationState.Error("Recovery failed for ${job.promptId}: ${e.message}"))
+        }
+    }
+
+    private suspend fun awaitImage(baseUrl: String, jobId: String): String {
             val startedAt = android.os.SystemClock.elapsedRealtime()
             while (android.os.SystemClock.elapsedRealtime() - startedAt < 600_000L) {
                 delay(1500)
@@ -267,13 +311,13 @@ class ComfyUiBackend(
                 val status = job["status"]?.jsonObject
                 val statusName = status?.get("status_str")?.jsonPrimitive?.contentOrNull
                 if (statusName == "error") {
-                    error("ComfyUI execution failed: ${status?.get("messages").toString().take(500)}")
+                    throw TerminalImageJobException("ComfyUI execution failed: ${status?.get("messages").toString().take(500)}")
                 }
                 val images = job["outputs"]?.jsonObject?.get("9")?.jsonObject?.get("images")?.jsonArray
                 val firstImage = images?.firstOrNull()?.jsonObject
                 if (firstImage == null) {
                     if (status?.get("completed")?.jsonPrimitive?.booleanOrNull == true) {
-                        error("ComfyUI completed without an image")
+                        throw TerminalImageJobException("ComfyUI completed without an image")
                     }
                     continue
                 }
@@ -281,7 +325,6 @@ class ComfyUiBackend(
                     ?: error("ComfyUI output filename missing")
                 val subfolder = firstImage["subfolder"]?.jsonPrimitive?.contentOrNull ?: ""
                 val imageType = firstImage["type"]?.jsonPrimitive?.contentOrNull ?: "output"
-                stage = "Downloading completed image"
                 val imageUrl = "$baseUrl/view".toHttpUrl().newBuilder()
                     .addQueryParameter("filename", filename)
                     .addQueryParameter("subfolder", subfolder)
@@ -289,16 +332,9 @@ class ComfyUiBackend(
                     .build()
                 val bytes = readWithRetry(Request.Builder().url(imageUrl).get().build())
                 check(bytes.isNotEmpty()) { "Empty image response" }
-                emit(GenerationState.Complete(imageBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP)))
-                return@flow
+                return Base64.encodeToString(bytes, Base64.NO_WRAP)
             }
             error("Timed out waiting for ComfyUI; the job may still finish on the server")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val job = promptId?.let { " (job $it)" }.orEmpty()
-            emit(GenerationState.Error("$stage$job: ${e.message ?: "Generation failed"}"))
-        }
     }
 
     override suspend fun interrupt(): Result<Unit> {
