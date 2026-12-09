@@ -151,7 +151,8 @@ data class GalleryImage(
     val imagePath: String,
     val chatFileName: String,
     val timestamp: Long,
-    val messageIndex: Int
+    val messageIndex: Int,
+    val isFavorite: Boolean = false
 )
 
 private const val CONTINUE_PROMPT =
@@ -1208,7 +1209,7 @@ No preamble, no explanation. Just the numbered list."""
                         val contentValues = ContentValues().apply {
                             put(MediaStore.Images.Media.DISPLAY_NAME, filename)
                             put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/PocketTavern")
+                            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/BaeAI")
                         }
                         val uri = context.contentResolver.insert(
                             MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues
@@ -1219,7 +1220,7 @@ No preamble, no explanation. Just the numbered list."""
                     } else {
                         val dir = File(
                             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                            "PocketTavern"
+                            "BaeAI"
                         ).also { it.mkdirs() }
                         FileOutputStream(File(dir, filename)).use { out ->
                             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
@@ -1281,7 +1282,33 @@ No preamble, no explanation. Just the numbered list."""
         }
     }
 
+    private val galleryPreferences by lazy {
+        context.getSharedPreferences("baeai_gallery", Context.MODE_PRIVATE)
+    }
+
+    private fun favoritePaths(): Set<String> =
+        galleryPreferences.getStringSet("favorites", emptySet())?.toSet().orEmpty()
+
+    fun toggleGalleryFavorite(image: GalleryImage) {
+        if (_uiState.value.galleryImages.none { it.imagePath == image.imagePath }) return
+        val paths = favoritePaths().toMutableSet()
+        val favorite = if (paths.contains(image.imagePath)) {
+            paths.remove(image.imagePath)
+            false
+        } else {
+            paths.add(image.imagePath)
+            true
+        }
+        galleryPreferences.edit().putStringSet("favorites", paths).apply()
+        _uiState.update { state ->
+            state.copy(galleryImages = state.galleryImages.map {
+                if (it.imagePath == image.imagePath) it.copy(isFavorite = favorite) else it
+            })
+        }
+    }
+
     private suspend fun collectCharacterImages(characterName: String): List<GalleryImage> {
+        val favorites = favoritePaths()
         val chats = localRepository.getCharacterChats(characterName).getOrNull() ?: return emptyList()
         val images = mutableListOf<GalleryImage>()
         for (chatInfo in chats) {
@@ -1291,7 +1318,7 @@ No preamble, no explanation. Just the numbered list."""
                 val file = File(context.filesDir, path)
                 if (!file.exists()) return@forEachIndexed
                 val ts = file.name.removeSuffix(".png").toLongOrNull() ?: file.lastModified()
-                images.add(GalleryImage(path, chatInfo.fileName, ts, index))
+                images.add(GalleryImage(path, chatInfo.fileName, ts, index, path in favorites))
             }
         }
         return images.sortedByDescending { it.timestamp }
@@ -1312,7 +1339,7 @@ No preamble, no explanation. Just the numbered list."""
                         val contentValues = ContentValues().apply {
                             put(MediaStore.Images.Media.DISPLAY_NAME, filename)
                             put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/PocketTavern")
+                            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/BaeAI")
                         }
                         val uri = context.contentResolver.insert(
                             MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues
@@ -1323,7 +1350,7 @@ No preamble, no explanation. Just the numbered list."""
                     } else {
                         val dir = File(
                             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                            "PocketTavern"
+                            "BaeAI"
                         ).also { it.mkdirs() }
                         FileOutputStream(File(dir, filename)).use { out ->
                             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
@@ -1342,7 +1369,11 @@ No preamble, no explanation. Just the numbered list."""
             withContext(Dispatchers.IO) {
                 // Delete image file
                 val imageFile = File(context.filesDir, image.imagePath)
-                imageFile.delete()
+                if (imageFile.exists() && !imageFile.delete()) {
+                    _uiState.update { it.copy(error = "Could not delete image") }
+                    return@withContext
+                }
+                galleryPreferences.edit().putStringSet("favorites", favoritePaths() - image.imagePath).apply()
             }
             // Refresh gallery
             val characterName = _uiState.value.character?.name ?: return@launch
