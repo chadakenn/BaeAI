@@ -380,6 +380,8 @@ class ChatViewModel @Inject constructor(
             sb.append("}")
         }
         sb.append("],")
+        sb.append("\"chatFileName\":").append(jsonString(state.currentChatFileName)).append(",")
+        sb.append("\"characterKey\":").append(jsonString(character?.avatar ?: character?.name.orEmpty())).append(",")
         sb.append("\"personaName\":").append(jsonString(_currentUserName)).append(",")
         sb.append("\"apiType\":").append(jsonString(_currentConfig.displayName))
         sb.append("}")
@@ -1618,7 +1620,12 @@ No preamble, no explanation. Just the numbered list."""
             // history so the LLM has full scene context for hidden generation.
             val messages = _uiState.value.messages
             val character = _uiState.value.character
-            val contextPrompt = buildString {
+            val scopedSceneMarker = "[BAE_SCENE_SNAPSHOT_V1]\n"
+            val contextPrompt = if (prompt.startsWith(scopedSceneMarker)) {
+                // The scene painter supplies a bounded historical snapshot; adding live history
+                // here would leak newer turns into historical image requests.
+                prompt.removePrefix(scopedSceneMarker)
+            } else buildString {
                 if (character != null) {
                     append("Character: ").append(character.name).append("\n")
                     if (character.description.isNotBlank()) {
@@ -1790,9 +1797,25 @@ No preamble, no explanation. Just the numbered list."""
         when (type) {
             "image" -> {
                 if (imageBase64.isBlank()) return
-                // Save image to file, then insert a narrator message with imagePath
+                // Bind the result to the chat that requested it, not whichever chat
+                // happens to be open when an asynchronous image finishes.
+                val origin = _uiState.value
+                val originChat = origin.currentChatFileName
+                val originCharacter = origin.character?.avatar ?: origin.character?.name.orEmpty()
+                if (options.has("chatFileName") &&
+                    options.optString("chatFileName") != originChat) return
+                if (options.has("characterKey") &&
+                    options.optString("characterKey") != originCharacter) return
                 val imagePath = withContext(Dispatchers.IO) {
-                    saveExtensionImage(imageBase64)
+                    saveExtensionImage(imageBase64, originChat)
+                }
+                val current = _uiState.value
+                if (current.currentChatFileName != originChat ||
+                    (current.character?.avatar ?: current.character?.name.orEmpty()) != originCharacter) {
+                    if (imagePath != null) withContext(Dispatchers.IO) {
+                        File(context.filesDir, imagePath).delete()
+                    }
+                    return
                 }
                 if (imagePath != null) {
                     val imageMessage = ChatMessage(
@@ -1815,10 +1838,9 @@ No preamble, no explanation. Just the numbered list."""
     }
 
     /** Save a base64 image to the chat_images directory and return the relative path. */
-    private fun saveExtensionImage(base64: String): String? {
+    private fun saveExtensionImage(base64: String, chatFileName: String): String? {
         return try {
             val imageBytes = Base64.decode(base64, Base64.DEFAULT)
-            val chatFileName = _uiState.value.currentChatFileName
             val dir = File(context.filesDir, "chat_images/$chatFileName").also { it.mkdirs() }
             val filename = "${System.currentTimeMillis()}.png"
             val file = File(dir, filename)
