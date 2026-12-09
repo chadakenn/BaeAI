@@ -8,6 +8,8 @@ import com.pockettavern.app.data.remote.imagegen.ImageGenBackend
 import com.pockettavern.app.data.remote.imagegen.ZImageTurboSupport
 import com.pockettavern.app.domain.model.*
 import com.pockettavern.app.util.DebugLogger
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import javax.inject.Inject
@@ -84,14 +86,14 @@ class ImageGenRepository @Inject constructor(
         }
 
         // Optional GPU coordination for shared 12GB VRAM.
-        val prep = gpuCoordinator.prepareForImageGeneration(unloadOllama = true)
+        val prep = gpuCoordinator.prepareForImageGeneration(unloadOllama = false)
         if (prep is Result.Error) {
             emit(GenerationState.Error(prep.exception.message ?: "GPU busy"))
             return@flow
         }
 
         try {
-            val adjusted = applyModelDefaults(params)
+            val adjusted = params
             DebugLogger.log("ImageGen: dispatching to ${backend.type} (turbo=${turboSupport.classify(config.sdModel).isTurbo})")
             backend.generate(adjusted).collect { state ->
                 // Persist prompt IDs when the backend surfaces them (future extension).
@@ -99,7 +101,7 @@ class ImageGenRepository @Inject constructor(
                 emit(state)
             }
         } finally {
-            gpuCoordinator.releaseImageSlot()
+            withContext(NonCancellable) { gpuCoordinator.releaseImageSlot() }
         }
     }
 
