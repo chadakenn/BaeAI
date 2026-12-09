@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const source = fs.readFileSync(path.join(__dirname, '../app/src/main/assets/extensions/pt-scene-painter/index.js'), 'utf8');
-function fixture(raw) {
+function fixture(raw, avatar = '') {
   const callbacks = {}, inserts = [], requests = [], hidden = [];
   const context = { chatFileName: 'chat-a', characterKey: 'bae.png',
     character: { name: 'Bae', description: 'Purple hair' },
@@ -17,7 +17,7 @@ function fixture(raw) {
   let resolveImage;
   const PT = {
     extension_settings: {}, getContext: () => context, log() {}, saveSettings() {},
-    setStatus() {}, registerMessageActions() {}, getCharacterAvatar: () => '',
+    setStatus() {}, registerMessageActions() {}, getCharacterAvatar: () => avatar,
     eventSource: { on: (event, cb) => {callbacks[event] = cb;} },
     events: {MESSAGE_LONG_PRESSED: 'long', CHAT_CHANGED: 'chat', CHARACTER_CHANGED: 'character', BUTTON_CLICKED: 'click', GENERATION_STOPPED: 'stopped'},
     generateHidden: async prompt => {hidden.push(prompt); return raw;},
@@ -89,4 +89,28 @@ test('ordinary conversation does not start an automatic photo', async () => {
   f.context.recentMessages[1].text = 'What are you doing?';
   f.callbacks.stopped(); await f.flush();
   assert.equal(f.requests.length,0);
+});
+
+test('avatar stays private unless reference mode explicitly enabled', async () => {
+  const f = fixture('{"location":"couch"}', 'example-avatar');
+  f.start(1); await f.flush();
+  assert.equal(f.requests[0].options.sourceImageBase64, undefined);
+  f.finishImage(); await f.flush();
+});
+
+test('reference mode attaches selected avatar and variation strength', async () => {
+  const f = fixture('{"location":"couch"}', 'example-avatar');
+  f.settings.useAvatarReference = true;
+  f.settings.denoisingStrength = 0.6;
+  f.start(1); await f.flush();
+  assert.equal(f.requests[0].options.sourceImageBase64, 'example-avatar');
+  assert.equal(f.requests[0].options.denoisingStrength, 0.6);
+  f.finishImage(); await f.flush();
+});
+
+test('reference mode does not silently fall back if avatar is missing', async () => {
+  const f = fixture('{"location":"couch"}');
+  f.settings.useAvatarReference = true;
+  f.start(1); await f.flush();
+  assert.equal(f.requests.length, 0);
 });
