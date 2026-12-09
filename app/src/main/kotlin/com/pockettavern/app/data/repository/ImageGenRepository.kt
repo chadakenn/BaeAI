@@ -70,6 +70,11 @@ class ImageGenRepository @Inject constructor(
             return@flow
         }
 
+        if (params.conditioningReferences.isNotEmpty() && backend.type != ImageGenBackendType.COMFYUI) {
+            emit(GenerationState.Error("Character reference conditioning requires ComfyUI"))
+            return@flow
+        }
+
         // Optional GPU coordination for shared 12GB VRAM.
         val prep = gpuCoordinator.prepareForImageGeneration(unloadOllama = false)
         if (prep is Result.Error) {
