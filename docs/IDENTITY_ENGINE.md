@@ -1,30 +1,19 @@
-# Character Identity Engine (v0.2.0)
+# Character reference conditioning
 
-## Overview
-Reusable per-character identity profiles that preserve facial features, hair color, tattoos and body proportions across scenes.
+Image Generation settings includes a local reference profile library. Create a profile, enter appearance notes and import PNG, JPEG or WebP reference images. Profiles support up to eight images, stored privately outside Android automatic backups. Imported images are converted to PNG.
 
-Reference images (face, full body, distinguishing features) are stored only in app-private storage and are never committed to Git.
+In Image Studio, explicitly select a profile to use its appearance notes and first three photos. The backend uploads those references to the configured ComfyUI server, which retains the input files. The SDXL text-to-image graph uses IPAdapterAdvanced nodes, not img2img.
 
-## Server requirements (RTX 3060 12 GB, ComfyUI on Ubuntu/Proxmox)
+## Dependencies
 
-For true identity conditioning (not basic img2img):
+- ComfyUI_IPAdapter_plus: https://github.com/cubiq/ComfyUI_IPAdapter_plus
+- SDXL checkpoint
+- clip_vision/CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors
+- ipadapter/ip-adapter-plus-face_sdxl_vit-h.safetensors for face references
+- ipadapter/ip-adapter-plus_sdxl_vit-h.safetensors for body and feature references
 
-- **IP-Adapter Plus / IP-Adapter Advanced** custom nodes + SDXL IP-Adapter models
-- **InstantID** custom nodes + InsightFace + InstantID controlnet / models
-- **PuLID** (optional alternative)
+The app checks the required nodes and model choices through object_info before uploading. Unsupported configurations fail explicitly.
 
-The engine calls `/object_info/<node>` to discover which nodes are installed before enabling a workflow. If none are present it returns a clear error and leaves ordinary text-to-image available.
+## Limitations
 
-Recommended models (place in ComfyUI `models/` directories as required by the custom nodes):
-- `ip-adapter-plus_sdxl_vit-h.safetensors` (or equivalent)
-- InstantID models if using InstantID path
-- Corresponding CLIP / insightface weights
-
-VRAM note: identity conditioning on SDXL typically needs 8–11 GB. On a 12 GB 3060, unload Ollama models first when possible.
-
-## Integration
-- `IdentityRepository` — local profile CRUD (JSON + private PNG refs)
-- `IdentityEngine` — capability discovery + validation
-- `IdentityGenerationRequest` — shared request object for chat and Image Studio
-
-Basic img2img via `ComfyUiBackend` remains unchanged and is not treated as identity lock.
+Identity similarity is not guaranteed. Z-Image Turbo and img2img combinations are not supported. The profile picker is currently connected to Image Studio, not chat. The first three imported references are used; individual selection and adjustable strengths in the UI remain future work. Actual server and device validation is required; compilation alone cannot establish image fidelity.
