@@ -26,6 +26,7 @@
 
     var DEFAULT_SETTINGS = {
         enabled:           true,
+        naturalRequests:   false,
         defaultArtStyle:   'digital painting, highly detailed, dramatic lighting',
         negativePrompt:    'blurry, low quality, deformed, bad anatomy, text, watermark',
         promptPrefix:      '',     // prepended to every prompt (e.g. Pony XL quality tags)
@@ -40,6 +41,7 @@
         }
         var s = PT.extension_settings[EXT_ID];
         if (s.enabled             === undefined) s.enabled             = DEFAULT_SETTINGS.enabled;
+        if (s.naturalRequests     === undefined) s.naturalRequests     = DEFAULT_SETTINGS.naturalRequests;
         if (s.defaultArtStyle     === undefined) s.defaultArtStyle     = DEFAULT_SETTINGS.defaultArtStyle;
         if (s.negativePrompt      === undefined) s.negativePrompt      = DEFAULT_SETTINGS.negativePrompt;
         if (s.promptPrefix        === undefined) s.promptPrefix        = DEFAULT_SETTINGS.promptPrefix;
@@ -97,6 +99,31 @@
     // ── Scoped scene extraction ──────────────────────────────────────────────
 
     var _chatEpoch = 0;
+    var _lastNaturalRequestIndex = -1;
+
+    // Deliberately conservative: ordinary discussion and ambiguous requests are not triggers.
+    function isDirectPhotoRequest(text) {
+        if (typeof text !== 'string') return false;
+        var normalized = text.trim().toLowerCase().replace(/[.!?]+$/, '').trim();
+        return /^(?:please )?(?:send me (?:a|another) (?:photo|picture|pic|selfie)|take (?:a|another) selfie|show me (?:a|another) (?:photo|picture|selfie)|another angle)(?: please)?$/.test(normalized);
+    }
+
+    function onGenerationStopped() {
+        var settings = getSettings();
+        if (!settings.enabled || !settings.naturalRequests || _isGenerating) return;
+        var ctx = PT.getContext();
+        if (!ctx || !Array.isArray(ctx.recentMessages)) return;
+        var recent = ctx.recentMessages;
+        if (recent.length < 2) return;
+        var reply = recent[recent.length - 1];
+        var request = recent[recent.length - 2];
+        if (reply.isUser || !reply.text || !request.isUser ||
+            request.index <= _lastNaturalRequestIndex ||
+            !isDirectPhotoRequest(request.text)) return;
+        _lastNaturalRequestIndex = request.index;
+        paintScene(reply.index, 'portrait');
+    }
+
     var SCENE_FIELDS = ['appearance', 'location', 'outfit', 'activity', 'pose', 'mood', 'lighting', 'camera', 'props'];
 
     function sceneSnapshot(ctx, messageIndex) {
@@ -258,6 +285,7 @@
             var presetOptions = [PRESET_NONE].concat(Object.keys(PRESETS));
 
             return PT.showEditDialog('Art Style — ' + charName, [
+                { key: 'naturalRequests', label: 'Direct photo requests in chat', type: 'select', options: ['Off', 'On'], value: s.naturalRequests ? 'On' : 'Off' },
                 { key: 'preset',    label: 'Preset (overrides Style / Prefix / Negative)', type: 'select', options: presetOptions,  value: PRESET_NONE },
                 { key: 'model',     label: 'Model',                                        type: 'select', options: modelOptions,   value: modelOptions[0] },
                 { key: 'prefix',    label: 'Prompt Prefix (model tags)',                   value: s.promptPrefix || '' },
@@ -268,6 +296,7 @@
         }).then(function (result) {
             if (!result) return;
 
+            if (result.naturalRequests !== undefined) s.naturalRequests = result.naturalRequests === 'On';
             var preset = result.preset;
             if (preset && preset !== PRESET_NONE && PRESETS[preset]) {
                 var p = PRESETS[preset];
@@ -306,10 +335,12 @@
 
     function onChatChanged() {
         _chatEpoch++;
+        _lastNaturalRequestIndex = -1;
     }
 
     function onCharacterChanged() {
         _chatEpoch++;
+        _lastNaturalRequestIndex = -1;
     }
 
     // ── Initialization ────────────────────────────────────────────────────────
@@ -331,6 +362,7 @@
         PT.eventSource.on(PT.events.CHAT_CHANGED,           onChatChanged);
         PT.eventSource.on(PT.events.CHARACTER_CHANGED,      onCharacterChanged);
         PT.eventSource.on(PT.events.BUTTON_CLICKED,         onButtonClicked);
+        PT.eventSource.on(PT.events.GENERATION_STOPPED,     onGenerationStopped);
 
         PT.log('[ScenePainter] Ready.');
     }
