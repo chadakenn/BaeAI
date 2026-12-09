@@ -463,7 +463,7 @@ fun ImageGenSettingsScreen(
                                 onExpandedChange = { modelExpanded = it }
                             ) {
                                 OutlinedTextField(
-                                    value = config.sdModel.ifBlank { uiState.models.firstOrNull() ?: "Default" },
+                                    value = config.sdModel.ifBlank { if (config.activeBackendType == ImageGenBackendType.COMFYUI) "Select checkpoint" else uiState.models.firstOrNull() ?: "Default" },
                                     onValueChange = {},
                                     readOnly = true,
                                     label = { Text(stringResource(R.string.model)) },
