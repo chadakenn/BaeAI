@@ -232,8 +232,13 @@ class ImageGenSettingsViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingModels = true) }
             when (val result = imageGenRepository.getModels()) {
-                is Result.Success -> _uiState.update { it.copy(models = result.data, isLoadingModels = false) }
-                is Result.Error -> _uiState.update { it.copy(isLoadingModels = false) }
+                is Result.Success -> _uiState.update {
+                    it.copy(models = result.data, isLoadingModels = false,
+                        testResult = if (result.data.isEmpty()) "No models returned by the server" else "Found ${result.data.size} models")
+                }
+                is Result.Error -> _uiState.update {
+                    it.copy(isLoadingModels = false, testResult = result.exception.message ?: "Could not fetch models")
+                }
             }
         }
     }

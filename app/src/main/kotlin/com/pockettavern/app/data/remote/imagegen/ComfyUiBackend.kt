@@ -7,13 +7,15 @@ import com.pockettavern.app.domain.model.GenerationState
 import com.pockettavern.app.domain.model.ImageGenBackendType
 import com.pockettavern.app.domain.model.ImageGenCapabilities
 import com.pockettavern.app.domain.model.Result
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -30,6 +32,7 @@ class ComfyUiBackend(
 
     override val capabilities = ImageGenCapabilities(
         supportsSamplers = true,
+        supportsModels = true,
         supportsSteps = true,
         supportsCfgScale = true,
         supportsSeed = true,
@@ -41,7 +44,7 @@ class ComfyUiBackend(
 
     private suspend fun getBaseUrl(): String {
         val config = settingsDataStore.getImageGenConfig()
-        return config.comfyuiUrl.trimEnd('/')
+        return config.comfyuiUrl.trim().trimEnd('/')
     }
 
     override suspend fun testConnection(): Result<Boolean> {
@@ -104,41 +107,62 @@ class ComfyUiBackend(
         }
     }
 
+    // Retry only safe reads, never resubmit a prompt after an ambiguous POST failure.
+    private suspend fun readWithRetry(request: Request): ByteArray {
+        var lastError: IOException? = null
+        repeat(5) { attempt ->
+            try {
+                return withContext(Dispatchers.IO) {
+                    httpClient.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            if (response.code == 408 || response.code == 429 || response.code in 500..599) {
+                                throw IOException("HTTP ${response.code}")
+                            }
+                            error("HTTP ${response.code} for ${request.url.encodedPath}")
+                        }
+                        response.body?.bytes() ?: throw IOException("Empty response")
+                    }
+                }
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt < 4) delay(1000L shl attempt)
+            }
+        }
+        throw lastError ?: IOException("Request failed")
+    }
+
     override suspend fun getModels(): Result<List<String>> {
         return try {
             val baseUrl = getBaseUrl()
             val request = Request.Builder().url("$baseUrl/object_info/CheckpointLoaderSimple").get().build()
-            val body = withContext(Dispatchers.IO) {
-                httpClient.newCall(request).execute().use { it.body?.string() }
-            } ?: return Result.Success(emptyList())
-
-            val root = json.parseToJsonElement(body).jsonObject
-            val modelNames = root["CheckpointLoaderSimple"]?.jsonObject
+            val root = json.parseToJsonElement(readWithRetry(request).decodeToString()).jsonObject
+            val models = root["CheckpointLoaderSimple"]?.jsonObject
                 ?.get("input")?.jsonObject
                 ?.get("required")?.jsonObject
                 ?.get("ckpt_name")?.jsonArray
                 ?.firstOrNull()?.jsonArray
                 ?.mapNotNull { it.jsonPrimitive.contentOrNull }
-                ?: emptyList()
-            Result.Success(modelNames)
+                ?: error("ComfyUI did not return a checkpoint list")
+            Result.Success(models)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Result.Success(emptyList())
+            Result.Error(Exception("Could not fetch ComfyUI checkpoints: ${e.message}", e))
         }
     }
 
     override fun generate(params: ForgeGenerationParams): Flow<GenerationState> = flow {
         emit(GenerationState.Starting)
+        var promptId: String? = null
+        var stage = "Submitting image request"
         try {
             val baseUrl = getBaseUrl()
-            if (baseUrl.isBlank()) {
-                emit(GenerationState.Error("No ComfyUI URL configured"))
-                return@flow
-            }
-
+            require(baseUrl.isNotBlank()) { "No ComfyUI URL configured" }
             val config = settingsDataStore.getImageGenConfig()
+            require(config.sdModel.isNotBlank()) {
+                "Select a ComfyUI checkpoint in Image Generation settings first"
+            }
             val seed = if (params.seed == -1) (0..Int.MAX_VALUE).random().toLong() else params.seed.toLong()
-
-            // Build a simple txt2img workflow
             val workflow = buildDefaultWorkflow(
                 prompt = params.prompt,
                 negativePrompt = params.negativePrompt,
@@ -147,77 +171,72 @@ class ComfyUiBackend(
                 steps = params.steps,
                 cfgScale = params.cfgScale,
                 sampler = config.sampler.lowercase().replace(" ", "_"),
+                checkpoint = config.sdModel,
                 seed = seed
             )
-
-            val promptPayload = buildJsonObject {
-                put("prompt", json.parseToJsonElement(workflow))
-            }
-
+            val payload = buildJsonObject { put("prompt", json.parseToJsonElement(workflow)) }
             val request = Request.Builder()
                 .url("$baseUrl/prompt")
-                .addHeader("Content-Type", "application/json")
-                .post(promptPayload.toString().toRequestBody("application/json".toMediaType()))
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
                 .build()
-
             val responseBody = withContext(Dispatchers.IO) {
-                httpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) throw Exception("HTTP ${response.code}")
-                    response.body?.string() ?: throw Exception("Empty response")
-                }
+                httpClient.newBuilder().retryOnConnectionFailure(false).build()
+                    .newCall(request).execute().use { response ->
+                        val body = response.body?.string().orEmpty()
+                        check(response.isSuccessful) { "HTTP ${response.code}: ${body.take(500)}" }
+                        body
+                    }
             }
-
-            val promptResponse = json.parseToJsonElement(responseBody).jsonObject
-            val promptId = promptResponse["prompt_id"]?.jsonPrimitive?.contentOrNull
-                ?: throw Exception("No prompt_id returned")
-
-            // Poll for completion
-            var completed = false
-            while (!completed) {
-                delay(1000)
-                val historyReq = Request.Builder()
-                    .url("$baseUrl/history/$promptId")
-                    .get()
+            val jobId = json.parseToJsonElement(responseBody).jsonObject["prompt_id"]
+                ?.jsonPrimitive?.contentOrNull ?: error("No prompt_id returned")
+            promptId = jobId
+            stage = "Checking generation history"
+            val startedAt = android.os.SystemClock.elapsedRealtime()
+            while (android.os.SystemClock.elapsedRealtime() - startedAt < 600_000L) {
+                delay(1500)
+                val historyReq = Request.Builder().url("$baseUrl/history/$jobId").get().build()
+                val history = try {
+                    json.parseToJsonElement(readWithRetry(historyReq).decodeToString()).jsonObject
+                } catch (e: IOException) {
+                    // The server can continue rendering while the phone loses its connection.
+                    // Keep polling the same job rather than submitting a duplicate.
+                    continue
+                }
+                val job = history[jobId]?.jsonObject ?: continue
+                val status = job["status"]?.jsonObject
+                val statusName = status?.get("status_str")?.jsonPrimitive?.contentOrNull
+                if (statusName == "error") {
+                    error("ComfyUI execution failed: ${status?.get("messages").toString().take(500)}")
+                }
+                val images = job["outputs"]?.jsonObject?.get("9")?.jsonObject?.get("images")?.jsonArray
+                val firstImage = images?.firstOrNull()?.jsonObject
+                if (firstImage == null) {
+                    if (status?.get("completed")?.jsonPrimitive?.booleanOrNull == true) {
+                        error("ComfyUI completed without an image")
+                    }
+                    continue
+                }
+                val filename = firstImage["filename"]?.jsonPrimitive?.contentOrNull
+                    ?: error("ComfyUI output filename missing")
+                val subfolder = firstImage["subfolder"]?.jsonPrimitive?.contentOrNull ?: ""
+                val imageType = firstImage["type"]?.jsonPrimitive?.contentOrNull ?: "output"
+                stage = "Downloading completed image"
+                val imageUrl = "$baseUrl/view".toHttpUrl().newBuilder()
+                    .addQueryParameter("filename", filename)
+                    .addQueryParameter("subfolder", subfolder)
+                    .addQueryParameter("type", imageType)
                     .build()
-
-                val historyBody = withContext(Dispatchers.IO) {
-                    httpClient.newCall(historyReq).execute().use { response ->
-                        response.body?.string()
-                    }
-                } ?: continue
-
-                val historyRoot = json.parseToJsonElement(historyBody).jsonObject
-                val promptHistory = historyRoot[promptId]?.jsonObject
-                if (promptHistory != null) {
-                    val outputs = promptHistory["outputs"]?.jsonObject
-                    // Find the SaveImage node output (node "9" in our workflow)
-                    val saveNode = outputs?.get("9")?.jsonObject
-                    val images = saveNode?.get("images")?.jsonArray
-                    val firstImage = images?.firstOrNull()?.jsonObject
-
-                    if (firstImage != null) {
-                        val filename = firstImage["filename"]?.jsonPrimitive?.contentOrNull
-                        val subfolder = firstImage["subfolder"]?.jsonPrimitive?.contentOrNull ?: ""
-                        val imageType = firstImage["type"]?.jsonPrimitive?.contentOrNull ?: "output"
-
-                        if (filename != null) {
-                            // Fetch the image
-                            val imgUrl = "$baseUrl/view?filename=$filename&subfolder=$subfolder&type=$imageType"
-                            val imgReq = Request.Builder().url(imgUrl).get().build()
-                            val imageBytes = withContext(Dispatchers.IO) {
-                                httpClient.newCall(imgReq).execute().use { resp ->
-                                    resp.body?.bytes() ?: throw Exception("Failed to download image")
-                                }
-                            }
-                            val base64 = Base64.encodeToString(imageBytes, Base64.NO_WRAP)
-                            emit(GenerationState.Complete(imageBase64 = base64))
-                            completed = true
-                        }
-                    }
-                }
+                val bytes = readWithRetry(Request.Builder().url(imageUrl).get().build())
+                check(bytes.isNotEmpty()) { "Empty image response" }
+                emit(GenerationState.Complete(imageBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP)))
+                return@flow
             }
+            error("Timed out waiting for ComfyUI; the job may still finish on the server")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            emit(GenerationState.Error(e.message ?: "Generation failed"))
+            val job = promptId?.let { " (job $it)" }.orEmpty()
+            emit(GenerationState.Error("$stage$job: ${e.message ?: "Generation failed"}"))
         }
     }
 
@@ -245,11 +264,14 @@ class ComfyUiBackend(
         steps: Int,
         cfgScale: Float,
         sampler: String,
+        checkpoint: String,
         seed: Long
     ): String {
         // Minimal ComfyUI workflow: CheckpointLoader → KSampler → VAEDecode → SaveImage
-        val escapedPrompt = prompt.replace("\\", "\\\\").replace("\"", "\\\"")
-        val escapedNeg = negativePrompt.replace("\\", "\\\\").replace("\"", "\\\"")
+        val escapedPrompt = JsonPrimitive(prompt).toString()
+        val escapedNeg = JsonPrimitive(negativePrompt).toString()
+        val escapedCheckpoint = JsonPrimitive(checkpoint).toString()
+        val escapedSampler = JsonPrimitive(sampler).toString()
         return """
         {
             "3": {
@@ -258,7 +280,7 @@ class ComfyUiBackend(
                     "seed": $seed,
                     "steps": $steps,
                     "cfg": $cfgScale,
-                    "sampler_name": "$sampler",
+                    "sampler_name": $escapedSampler,
                     "scheduler": "normal",
                     "denoise": 1,
                     "model": ["4", 0],
@@ -270,7 +292,7 @@ class ComfyUiBackend(
             "4": {
                 "class_type": "CheckpointLoaderSimple",
                 "inputs": {
-                    "ckpt_name": "v1-5-pruned-emaonly.safetensors"
+                    "ckpt_name": $escapedCheckpoint
                 }
             },
             "5": {
@@ -284,14 +306,14 @@ class ComfyUiBackend(
             "6": {
                 "class_type": "CLIPTextEncode",
                 "inputs": {
-                    "text": "$escapedPrompt",
+                    "text": $escapedPrompt,
                     "clip": ["4", 1]
                 }
             },
             "7": {
                 "class_type": "CLIPTextEncode",
                 "inputs": {
-                    "text": "$escapedNeg",
+                    "text": $escapedNeg,
                     "clip": ["4", 1]
                 }
             },
