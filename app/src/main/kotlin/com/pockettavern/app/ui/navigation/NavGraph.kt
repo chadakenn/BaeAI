@@ -45,6 +45,7 @@ import com.pockettavern.app.ui.screens.backup.BackupScreen
 import com.pockettavern.app.ui.screens.risuRealm.RisuRealmBrowserScreen
 import com.pockettavern.app.ui.screens.botBooru.BotBooruBrowserScreen
 import com.pockettavern.app.ui.screens.settings.StorageBrowserScreen
+import com.pockettavern.app.ui.screens.imagestudio.ImageStudioScreen
 import com.pockettavern.app.ui.audio.ThemeAudioManager
 
 @Composable
@@ -88,6 +89,9 @@ fun SillyTavernNavGraph(
                 },
                 onNavigateToProfile = {
                     navController.navigate(Route.Profile)
+                },
+                onNavigateToImageStudio = {
+                    navController.navigate(Route.ImageStudio)
                 },
                 onNavigateToExtensionPanel = { extensionId ->
                     navController.navigate(Route.ExtensionPanel(extensionId))
@@ -352,6 +356,10 @@ fun SillyTavernNavGraph(
 
         composable<Route.ImageGenSettings> {
             ImageGenSettingsScreen(onBack = { navController.popBackStack() })
+        }
+
+        composable<Route.ImageStudio> {
+            ImageStudioScreen(onBack = { navController.popBackStack() })
         }
 
         composable<Route.GroupChat> { backStackEntry ->
