@@ -83,11 +83,16 @@ class ImageGenRepository @Inject constructor(
         }
 
         try {
+            if (backend.type == ImageGenBackendType.COMFYUI && config.unloadDedicatedOllamaBeforeImage) {
+                val unload = gpuCoordinator.unloadSelectedModel(settingsDataStore.getLlmConfig(), config.comfyuiUrl)
+                if (unload is Result.Error) {
+                    emit(GenerationState.Error(unload.exception.message ?: "Could not release Ollama GPU memory"))
+                    return@flow
+                }
+            }
             val adjusted = params
             DebugLogger.log("ImageGen: dispatching to ${backend.type} (turbo=${ZImageTurboSupport.isTurbo(config.sdModel)})")
             backend.generate(adjusted).collect { state ->
-                // Persist prompt IDs when the backend surfaces them (future extension).
-                // Current recovery relies on ImageJobStore entries created by callers that have the ID.
                 emit(state)
             }
         } finally {
