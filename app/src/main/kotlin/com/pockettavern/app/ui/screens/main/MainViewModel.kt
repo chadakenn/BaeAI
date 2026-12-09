@@ -53,7 +53,7 @@ class MainViewModel @Inject constructor(
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     init {
-        checkForUpdates()
+        // BaeAI has an independent release channel; do not offer upstream APKs.
         viewModelScope.launch {
             extensionManager.panelRegistrations.collect { panels ->
                 _uiState.update { it.copy(panelRegistrations = panels) }
