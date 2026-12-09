@@ -198,6 +198,22 @@ fun ImageStudioScreen(
                 }
             }
 
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text("Pending image jobs (${state.pendingJobs.size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                TextButton(onClick = viewModel::refreshPendingJobs, enabled = !state.isGenerating) { Text("Refresh") }
+            }
+            if (state.pendingJobs.isEmpty()) {
+                Text("No interrupted jobs found.", style = MaterialTheme.typography.bodySmall)
+            } else {
+                Text("Recover the original server result without submitting a new prompt. Recovered images are saved privately here, not inserted into chat.", style = MaterialTheme.typography.bodySmall)
+                state.pendingJobs.forEach { job ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(job.submittedAt)) + "\n" + job.promptId.take(12), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { viewModel.recoverJob(job) }, enabled = !state.isGenerating) { Text("Recover") }
+                    }
+                }
+            }
+
             Text("Studio gallery (${state.savedImages.size})", style = MaterialTheme.typography.titleMedium)
             var selectedPath by remember { mutableStateOf<String?>(null) }
             var deletePath by remember { mutableStateOf<String?>(null) }
