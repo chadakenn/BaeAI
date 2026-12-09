@@ -804,6 +804,7 @@ fun ChatScreen(
             images = uiState.galleryImages,
             onSaveImage = { viewModel.saveGalleryImageToDevice(it) },
             onDeleteImage = { viewModel.deleteGalleryImage(it) },
+            onToggleFavorite = { viewModel.toggleGalleryFavorite(it) },
             onDismiss = { viewModel.dismissGallery() }
         )
     }
@@ -1730,14 +1731,24 @@ private fun ImageGalleryDialog(
     images: List<GalleryImage>,
     onSaveImage: (GalleryImage) -> Unit,
     onDeleteImage: (GalleryImage) -> Unit,
+    onToggleFavorite: (GalleryImage) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var favoritesOnly by remember { mutableStateOf(false) }
+    val visibleImages = if (favoritesOnly) images.filter { it.isFavorite } else images
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.image_gallery)) },
+        title = {
+            Column {
+                Text(stringResource(R.string.image_gallery))
+                TextButton(onClick = { favoritesOnly = !favoritesOnly }) {
+                    Text(if (favoritesOnly) "Show all (${images.size})" else "Favorites (${images.count { it.isFavorite }})")
+                }
+            }
+        },
         text = {
-            if (images.isEmpty()) {
-                Text(stringResource(R.string.no_images_yet), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (visibleImages.isEmpty()) {
+                Text(if (favoritesOnly) "No favorites yet" else stringResource(R.string.no_images_yet), color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
@@ -1745,11 +1756,12 @@ private fun ImageGalleryDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(images) { image ->
+                    items(visibleImages, key = { it.imagePath + ":" + it.chatFileName + ":" + it.messageIndex }) { image ->
                         GalleryThumbnail(
                             image = image,
                             onSave = { onSaveImage(image) },
-                            onDelete = { onDeleteImage(image) }
+                            onDelete = { onDeleteImage(image) },
+                            onToggleFavorite = { onToggleFavorite(image) }
                         )
                     }
                 }
@@ -1766,7 +1778,8 @@ private fun ImageGalleryDialog(
 private fun GalleryThumbnail(
     image: GalleryImage,
     onSave: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onToggleFavorite: () -> Unit
 ) {
     var showMenu by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -1790,6 +1803,13 @@ private fun GalleryThumbnail(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+        }
+        TextButton(
+            onClick = onToggleFavorite,
+            modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), CircleShape)
+        ) {
+            Text(if (image.isFavorite) "★" else "☆", color = MaterialTheme.colorScheme.primary)
         }
         // Small action button at bottom-right
         IconButton(
