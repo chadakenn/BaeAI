@@ -167,7 +167,7 @@ class ComfyUiBackend(
 
     // Upload only when the user explicitly enables reference-based generation.
     // The standard ComfyUI input directory retains uploaded files on the selected server.
-    private suspend fun uploadReference(baseUrl: String, base64: String): String {
+    private suspend fun uploadReference(baseUrl: String, base64: String, compact: Boolean = false): String {
         require(base64.length <= 12 * 1024 * 1024) { "Reference image is too large" }
         val bytes = Base64.decode(base64, Base64.DEFAULT)
         require(bytes.size in 8..(8 * 1024 * 1024)) { "Invalid reference size" }
@@ -175,31 +175,75 @@ class ComfyUiBackend(
         android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         require(bounds.outWidth in 1..4096 && bounds.outHeight in 1..4096 &&
             bounds.outMimeType == "image/png") { "Reference must be a PNG up to 4096 pixels per side" }
-        for (node in listOf("LoadImage", "ImageScale", "VAEEncode")) {
+        // IP-Adapter uses image features, not the full-resolution source latent.
+        // Preserve the original local file and the existing img2img PNG path.
+        val uploadBytes = if (compact) withContext(Dispatchers.Default) {
+            val original = requireNotNull(android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+            var scaled = original
+            try {
+                val longest = maxOf(original.width, original.height)
+                if (longest > 1024) {
+                    val ratio = 1024.0 / longest
+                    scaled = android.graphics.Bitmap.createScaledBitmap(original,
+                        (original.width * ratio).toInt().coerceAtLeast(1),
+                        (original.height * ratio).toInt().coerceAtLeast(1), true)
+                }
+                java.io.ByteArrayOutputStream().use { out ->
+                    check(scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out))
+                    out.toByteArray()
+                }
+            } finally {
+                if (scaled !== original) scaled.recycle()
+                original.recycle()
+            }
+        } else bytes
+        val requiredNodes = if (compact) listOf("LoadImage") else listOf("LoadImage", "ImageScale", "VAEEncode")
+        for (node in requiredNodes) {
             val request = Request.Builder().url("$baseUrl/object_info/$node").get().build()
             val info = json.parseToJsonElement(readWithRetry(request).decodeToString()).jsonObject
             require(info.containsKey(node)) { "ComfyUI is missing required reference node: $node" }
         }
-        val name = "bae_reference_${UUID.randomUUID()}.png"
+        val extension = if (compact) "jpg" else "png"
+        val mediaType = if (compact) "image/jpeg" else "image/png"
+        val name = "bae_reference_${UUID.randomUUID()}.$extension"
         val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
-            .addFormDataPart("image", name, bytes.toRequestBody("image/png".toMediaType()))
+            .addFormDataPart("image", name, uploadBytes.toRequestBody(mediaType.toMediaType()))
             .addFormDataPart("type", "input")
-            .addFormDataPart("overwrite", "false")
+            .addFormDataPart("overwrite", "true")
             .build()
         val request = Request.Builder().url("$baseUrl/upload/image").post(multipart).build()
-        val body = withContext(Dispatchers.IO) {
-            httpClient.newBuilder().retryOnConnectionFailure(false).build()
-                .newCall(request).execute().use { response ->
-                    check(response.isSuccessful) { "Reference upload failed: HTTP ${response.code}" }
-                    response.body?.string() ?: error("Missing reference upload response")
+        val uploadClient = httpClient.newBuilder()
+            .apply { interceptors().removeAll { it is okhttp3.logging.HttpLoggingInterceptor } }
+            .retryOnConnectionFailure(false)
+            .writeTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(180, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        // Retry the same bytes to the same unique input filename only.
+        // Never retry the /prompt POST.
+        var lastError: IOException? = null
+        repeat(3) { attempt ->
+            try {
+                val body = withContext(Dispatchers.IO) {
+                    uploadClient.newCall(request).execute().use { response ->
+                        if (response.code == 408 || response.code == 429 || response.code in 500..599) {
+                            throw IOException("Reference upload failed: HTTP ${response.code}")
+                        }
+                        check(response.isSuccessful) { "Reference upload failed: HTTP ${response.code}" }
+                        response.body?.string() ?: throw IOException("Missing reference upload response")
+                    }
                 }
+                val uploaded = json.parseToJsonElement(body).jsonObject
+                val filename = uploaded["name"]?.jsonPrimitive?.contentOrNull
+                    ?: error("Reference upload returned no filename")
+                val folder = uploaded["subfolder"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                require(filename == name && folder.isEmpty()) { "Unexpected reference upload path" }
+                return filename
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt < 2) delay(1000L shl attempt)
+            }
         }
-        val uploaded = json.parseToJsonElement(body).jsonObject
-        val filename = uploaded["name"]?.jsonPrimitive?.contentOrNull
-            ?: error("Reference upload returned no filename")
-        val folder = uploaded["subfolder"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        require(filename == name && folder.isEmpty()) { "Unexpected reference upload path" }
-        return filename
+        throw IOException("Reference upload failed after three attempts (${uploadBytes.size} bytes): ${lastError?.message}", lastError)
     }
 
     override fun generate(params: ForgeGenerationParams): Flow<GenerationState> = flow {
@@ -247,7 +291,7 @@ class ComfyUiBackend(
             if (identityInfo != null) {
                 stage = "Uploading selected character references"
                 val references = params.conditioningReferences.map {
-                    IdentityEngine.Reference(uploadReference(baseUrl, it.imageBase64), it.kind, it.strength)
+                    IdentityEngine.Reference(uploadReference(baseUrl, it.imageBase64, compact = true), it.kind, it.strength)
                 }
                 graph = IdentityEngine.apply(identityInfo, graph, references)
             }
