@@ -123,4 +123,15 @@ class IdentityRepository @Inject constructor(
             throw e
         } finally { bitmap.recycle() }
     }
+    @Synchronized
+    fun conditioningReferences(id: String): List<com.pockettavern.app.domain.model.ImageConditioningReference> {
+        val profile = requireNotNull(getProfile(id)) { "Reference profile not found" }
+        require(profile.references.isNotEmpty()) { "Import reference photos first" }
+        return profile.references.take(3).map {
+            val file = referenceFile(id, it.id)
+            require(file.length() in 1L..(8L * 1024 * 1024)) { "Invalid reference file" }
+            com.pockettavern.app.domain.model.ImageConditioningReference(
+                android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP), it.kind, it.strength.coerceIn(0.05f, 1f))
+        }
+    }
 }
