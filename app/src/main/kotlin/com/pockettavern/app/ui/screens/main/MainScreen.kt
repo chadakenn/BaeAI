@@ -145,16 +145,22 @@ fun MainScreen(
                             contentScale = ContentScale.Fit
                         )
                     } else {
-                        Image(
-                            painter = painterResource(id = R.drawable.logo_pockettavern),
-                            contentDescription = stringResource(R.string.app_name),
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .padding(vertical = 12.dp, horizontal = 8.dp),
-                            contentScale = ContentScale.Fit,
-                            colorFilter = assets.logoTint?.let { ColorFilter.tint(it) }
-                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.headlineLarge,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Private AI companion",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
 
                 }
