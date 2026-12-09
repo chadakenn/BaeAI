@@ -132,6 +132,10 @@ class ImageGenSettingsViewModel @Inject constructor(
         updateConfig { it.copy(sdWebuiUrl = url) }
     }
 
+    fun updateGpuUnload(enabled: Boolean) {
+        updateConfig { it.copy(unloadDedicatedOllamaBeforeImage = enabled) }
+    }
+
     fun updateComfyUiUrl(url: String) {
         updateConfig { it.copy(comfyuiUrl = url) }
     }

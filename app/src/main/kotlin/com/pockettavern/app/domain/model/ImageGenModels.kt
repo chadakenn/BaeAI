@@ -76,7 +76,8 @@ data class ImageGenConfig(
     val negativePrompt: String = "blurry, low quality, distorted, deformed, bad anatomy",
     val clipSkip: Int = 1,
     val width: Int = 512,
-    val height: Int = 768
+    val height: Int = 768,
+    val unloadDedicatedOllamaBeforeImage: Boolean = false
 ) {
     val activeBackendType: ImageGenBackendType
         get() = try {

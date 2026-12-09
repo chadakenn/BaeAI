@@ -1,0 +1,52 @@
+name: BaeAI signed release candidate
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  signed-candidate:
+    if: github.ref == 'refs/heads/feature/v02-scene-memory'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Build signed release candidate
+        env:
+          BAE_KEYSTORE_B64: ${{ secrets.BAE_KEYSTORE_B64 }}
+          BAE_KEYSTORE_PASSWORD: ${{ secrets.BAE_KEYSTORE_PASSWORD }}
+          BAE_KEY_ALIAS: ${{ secrets.BAE_KEY_ALIAS }}
+          BAE_KEY_PASSWORD: ${{ secrets.BAE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${BAE_KEYSTORE_B64:?Missing release keystore secret}"
+          : "${BAE_KEYSTORE_PASSWORD:?Missing keystore password}"
+          : "${BAE_KEY_ALIAS:?Missing key alias}"
+          : "${BAE_KEY_PASSWORD:?Missing key password}"
+          export BAE_KEYSTORE_PATH="$RUNNER_TEMP/baeai-signing.keystore"
+          trap 'rm -f "$BAE_KEYSTORE_PATH"' EXIT
+          umask 077
+          printf '%s' "$BAE_KEYSTORE_B64" | base64 --decode > "$BAE_KEYSTORE_PATH"
+          unset BAE_KEYSTORE_B64
+          bash gradlew :app:assembleRelease -PbaeRemoteOnly=true --stacktrace
+      - name: Verify signature and hash
+        run: |
+          set -euo pipefail
+          mkdir -p candidate
+          cp app/build/outputs/apk/release/app-release.apk candidate/BaeAI-v0.2.0-rc.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs candidate/BaeAI-v0.2.0-rc.apk > candidate/signature.txt
+          cd candidate
+          sha256sum BaeAI-v0.2.0-rc.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BaeAI-v0.2.0-signed-candidate
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 14

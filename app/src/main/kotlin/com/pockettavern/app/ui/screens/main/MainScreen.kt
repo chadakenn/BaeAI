@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -18,6 +20,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Update
+import androidx.compose.material.icons.filled.Image
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.platform.LocalContext
@@ -55,12 +58,13 @@ fun MainScreen(
     onNavigateToCharacters: () -> Unit,
     onNavigateToRecentChats: () -> Unit,
     onNavigateToCreateCharacter: () -> Unit,
-    onNavigateToStories: () -> Unit = {},   // V12: always visible; empty-state prompts import
+    onNavigateToStories: () -> Unit = {},
     onNavigateToCharaVault: () -> Unit,
     onNavigateToRisuRealm: () -> Unit = {},
     onNavigateToBotBooru: () -> Unit = {},
     onNavigateToSettings: () -> Unit,
     onNavigateToProfile: () -> Unit,
+    onNavigateToImageStudio: () -> Unit = {},
     onNavigateToExtensionPanel: (String) -> Unit = {},
     themeAudioManager: ThemeAudioManager? = null,
     viewModel: MainViewModel = hiltViewModel()
@@ -69,7 +73,6 @@ fun MainScreen(
 
     val assets = LocalThemeAssets.current
 
-    // Theme audio: start/stop based on audioPath
     LaunchedEffect(assets.audioPath) {
         if (assets.audioPath != null && themeAudioManager != null) {
             themeAudioManager.play(assets.audioPath, assets.audioLoop)
@@ -78,7 +81,6 @@ fun MainScreen(
         }
     }
 
-    // Pause/resume on lifecycle events
     if (themeAudioManager != null && assets.audioPath != null) {
         val lifecycleOwner = LocalLifecycleOwner.current
         DisposableEffect(lifecycleOwner) {
@@ -98,7 +100,6 @@ fun MainScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-    // Theme background image (behind particles)
     assets.backgroundImagePath?.let { path ->
         val scaleMode = when (assets.backgroundScaleMode) {
             BackgroundScaleMode.FILL -> ContentScale.Crop
@@ -120,7 +121,6 @@ fun MainScreen(
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
-            // Taller top bar
             Surface(
                 color = Color.Transparent,
                 modifier = Modifier
@@ -133,7 +133,7 @@ fun MainScreen(
                         .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Logo — custom from theme or default (optionally tinted)
+                    Spacer(modifier = Modifier.width(48.dp))
                     if (assets.logoImagePath != null) {
                         AsyncImage(
                             model = File(assets.logoImagePath),
@@ -162,7 +162,9 @@ fun MainScreen(
                             )
                         }
                     }
-
+                    IconButton(onClick = onNavigateToSettings, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.primary)
+                    }
                 }
             }
         },
@@ -178,12 +180,12 @@ fun MainScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // Centered content - bigger cards with more spacing
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.Center,
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.Top,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 NavigationCard(
@@ -216,7 +218,6 @@ fun MainScreen(
 
                 Spacer(modifier = Modifier.height(20.dp))
 
-                // Stories (native ensemble) — private/dev feature, gated out of the public release (STORIES_ENABLED).
                 if (com.pockettavern.app.BuildConfig.STORIES_ENABLED) {
                     NavigationCard(
                         icon = Icons.Default.People,
@@ -225,11 +226,19 @@ fun MainScreen(
                         iconColor = MaterialTheme.colorScheme.tertiary,
                         onClick = onNavigateToStories
                     )
-
                     Spacer(modifier = Modifier.height(20.dp))
                 }
 
-                // Card search — CharaVault or RisuRealm
+                NavigationCard(
+                    icon = Icons.Default.Image,
+                    title = "Image Studio",
+                    description = "Generate images from a free prompt or Bae identity",
+                    iconColor = MaterialTheme.colorScheme.primary,
+                    onClick = onNavigateToImageStudio
+                )
+
+                Spacer(modifier = Modifier.height(20.dp))
+
                 SearchCardsCard(
                     iconColor = MaterialTheme.colorScheme.primary,
                     onNavigateToCharaVault = onNavigateToCharaVault,
@@ -247,7 +256,6 @@ fun MainScreen(
                     onClick = onNavigateToSettings
                 )
 
-                // Extension panels registered via PT.registerPanel() or browser.html detection
                 uiState.panelRegistrations.values.forEach { panel ->
                     Spacer(modifier = Modifier.height(20.dp))
                     NavigationCard(
@@ -262,7 +270,6 @@ fun MainScreen(
         }
     }
 
-    // Update available dialog
     val updateInfo = uiState.updateAvailable
     if (uiState.showUpdateDialog && updateInfo != null) {
         val context = LocalContext.current
@@ -318,7 +325,7 @@ fun MainScreen(
             textContentColor = MaterialTheme.colorScheme.onSurface
         )
     }
-    } // Box
+    }
 }
 
 @Composable
@@ -333,8 +340,8 @@ private fun SearchCardsCard(
     val options = listOf("CharaVault", "RisuRealm", "BotBooru")
 
     val onNavigate = when (selectedIndex) {
-        1    -> onNavigateToRisuRealm
-        2    -> onNavigateToBotBooru
+        1 -> onNavigateToRisuRealm
+        2 -> onNavigateToBotBooru
         else -> onNavigateToCharaVault
     }
 
@@ -385,12 +392,12 @@ private fun SearchCardsCard(
             Spacer(modifier = Modifier.width(18.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = stringResource(R.string.search_cards_2),
+                Text(
+                    text = stringResource(R.string.search_cards_2),
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                // Source selector dropdown
                 Box {
                     Row(
                         modifier = Modifier.clickable { expanded = true },
@@ -436,7 +443,6 @@ private fun NavigationCard(
     iconColor: Color,
     onClick: () -> Unit
 ) {
-    // Transparent card with subtle border - horizontal layout
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -461,7 +467,6 @@ private fun NavigationCard(
                 .padding(vertical = 16.dp, horizontal = 20.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Icon with glow effect - bigger
             Box(
                 modifier = Modifier
                     .size(56.dp)
@@ -487,20 +492,17 @@ private fun NavigationCard(
 
             Spacer(modifier = Modifier.width(18.dp))
 
-            Column(
-                modifier = Modifier.weight(1f)
-            ) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = description,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

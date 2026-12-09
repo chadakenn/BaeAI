@@ -27,8 +27,8 @@ android {
         applicationId = "com.chadakenn.baeai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         // Stories (native ensemble) = private/dev feature for now. Visible in debug builds,
         // hidden in the public release (overridden false below). Keeps PocketTavern simple.
@@ -75,10 +75,10 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file("pockettavern.keystore")
-            storePassword = localProps.getProperty("KEYSTORE_PASSWORD", "")
-            keyAlias = localProps.getProperty("KEY_ALIAS", "pockettavern")
-            keyPassword = localProps.getProperty("KEY_PASSWORD", "")
+            storeFile = file(System.getenv("BAE_KEYSTORE_PATH") ?: "pockettavern.keystore")
+            storePassword = System.getenv("BAE_KEYSTORE_PASSWORD") ?: localProps.getProperty("KEYSTORE_PASSWORD", "")
+            keyAlias = System.getenv("BAE_KEY_ALIAS") ?: localProps.getProperty("KEY_ALIAS", "pockettavern")
+            keyPassword = System.getenv("BAE_KEY_PASSWORD") ?: localProps.getProperty("KEY_PASSWORD", "")
         }
     }
 

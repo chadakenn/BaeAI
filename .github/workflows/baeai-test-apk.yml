@@ -1,7 +1,7 @@
 name: BaeAI Android test APK
 on:
   push:
-    branches: [feature/comfyui-reliability]
+    branches: [feature/comfyui-reliability, feature/v02-scene-memory, feature/grok-image-studio, feature/grok-identity-engine, feature/grok-image-performance]
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,11 +20,39 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
       - name: Build remote-backend debug APK
-        run: bash gradlew :app:assembleDebug -PbaeRemoteOnly=true --stacktrace
+        run: |
+          set -o pipefail
+          bash gradlew :app:assembleDebug -PbaeRemoteOnly=true --stacktrace 2>&1 | tee bae-build.log
+      - name: Preserve build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BaeAI-build-diagnostics-${{ github.run_id }}
+          path: bae-build.log
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Upload BaeAI APK
+        if: github.ref == 'refs/heads/feature/comfyui-reliability'
         uses: actions/upload-artifact@v4
         with:
           name: BaeAI-v0.1.0-test
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Package consolidated v0.2.0 test candidate
+        if: github.ref == 'refs/heads/feature/v02-scene-memory'
+        run: |
+          set -euo pipefail
+          mkdir -p candidate
+          cp app/build/outputs/apk/debug/app-debug.apk candidate/BaeAI-v0.2.0-test.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs candidate/BaeAI-v0.2.0-test.apk > candidate/signature.txt
+          cd candidate
+          sha256sum BaeAI-v0.2.0-test.apk > SHA256SUMS
+      - name: Upload consolidated v0.2.0 test candidate
+        if: github.ref == 'refs/heads/feature/v02-scene-memory'
+        uses: actions/upload-artifact@v4
+        with:
+          name: BaeAI-v0.2.0-test-candidate
+          path: candidate/
           if-no-files-found: error
           retention-days: 14

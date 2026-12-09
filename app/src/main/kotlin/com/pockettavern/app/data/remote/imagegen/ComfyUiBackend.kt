@@ -2,12 +2,15 @@ package com.pockettavern.app.data.remote.imagegen
 
 import android.util.Base64
 import com.pockettavern.app.data.local.SettingsDataStore
+import com.pockettavern.app.data.local.ImageJobStore
+import com.pockettavern.app.data.local.PendingImageJob
 import com.pockettavern.app.domain.model.ForgeGenerationParams
 import com.pockettavern.app.domain.model.GenerationState
 import com.pockettavern.app.domain.model.ImageGenBackendType
 import com.pockettavern.app.domain.model.ImageGenCapabilities
 import com.pockettavern.app.domain.model.Result
 import java.io.IOException
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -17,13 +20,15 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
 class ComfyUiBackend(
     private val httpClient: OkHttpClient,
-    private val settingsDataStore: SettingsDataStore
+    private val settingsDataStore: SettingsDataStore,
+    private val imageJobStore: ImageJobStore
 ) : ImageGenBackend {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -33,6 +38,7 @@ class ComfyUiBackend(
     override val capabilities = ImageGenCapabilities(
         supportsSamplers = true,
         supportsModels = true,
+        supportsImg2Img = true,
         supportsSteps = true,
         supportsCfgScale = true,
         supportsSeed = true,
@@ -143,12 +149,57 @@ class ComfyUiBackend(
                 ?.firstOrNull()?.jsonArray
                 ?.mapNotNull { it.jsonPrimitive.contentOrNull }
                 ?: error("ComfyUI did not return a checkpoint list")
-            Result.Success(models)
+            val turboModels = try {
+                ZImageTurboSupport.availableModels(fetchObjectInfo(baseUrl))
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+            Result.Success(models + turboModels)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.Error(Exception("Could not fetch ComfyUI checkpoints: ${e.message}", e))
         }
+    }
+
+    private suspend fun fetchObjectInfo(baseUrl: String): JsonObject {
+        val request = Request.Builder().url("$baseUrl/object_info").get().build()
+        return json.parseToJsonElement(readWithRetry(request).decodeToString()).jsonObject
+    }
+
+    // Upload only when the user explicitly enables reference-based generation.
+    // The standard ComfyUI input directory retains uploaded files on the selected server.
+    private suspend fun uploadReference(baseUrl: String, base64: String): String {
+        require(base64.length <= 12 * 1024 * 1024) { "Reference image is too large" }
+        val bytes = Base64.decode(base64, Base64.DEFAULT)
+        require(bytes.size in 8..(8 * 1024 * 1024)) { "Invalid reference size" }
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        require(bounds.outWidth in 1..4096 && bounds.outHeight in 1..4096 &&
+            bounds.outMimeType == "image/png") { "Reference must be a PNG up to 4096 pixels per side" }
+        for (node in listOf("LoadImage", "ImageScale", "VAEEncode")) {
+            val request = Request.Builder().url("$baseUrl/object_info/$node").get().build()
+            val info = json.parseToJsonElement(readWithRetry(request).decodeToString()).jsonObject
+            require(info.containsKey(node)) { "ComfyUI is missing required reference node: $node" }
+        }
+        val name = "bae_reference_${UUID.randomUUID()}.png"
+        val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("image", name, bytes.toRequestBody("image/png".toMediaType()))
+            .addFormDataPart("type", "input")
+            .addFormDataPart("overwrite", "false")
+            .build()
+        val request = Request.Builder().url("$baseUrl/upload/image").post(multipart).build()
+        val body = withContext(Dispatchers.IO) {
+            httpClient.newBuilder().retryOnConnectionFailure(false).build()
+                .newCall(request).execute().use { response ->
+                    check(response.isSuccessful) { "Reference upload failed: HTTP ${response.code}" }
+                    response.body?.string() ?: error("Missing reference upload response")
+                }
+        }
+        val uploaded = json.parseToJsonElement(body).jsonObject
+        val filename = uploaded["name"]?.jsonPrimitive?.contentOrNull
+            ?: error("Reference upload returned no filename")
+        val folder = uploaded["subfolder"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        require(filename == name && folder.isEmpty()) { "Unexpected reference upload path" }
+        return filename
     }
 
     override fun generate(params: ForgeGenerationParams): Flow<GenerationState> = flow {
@@ -163,18 +214,45 @@ class ComfyUiBackend(
                 "Select a ComfyUI checkpoint in Image Generation settings first"
             }
             val seed = if (params.seed == -1) (0..Int.MAX_VALUE).random().toLong() else params.seed.toLong()
-            val workflow = buildDefaultWorkflow(
+            val isTurbo = ZImageTurboSupport.isTurbo(config.sdModel)
+            require(params.conditioningReferences.size <= 3) { "Up to three active reference images are supported" }
+            require(params.conditioningReferences.isEmpty() || (!isTurbo && params.sourceImageBase64 == null)) { "IP-Adapter requires a compatible SDXL checkpoint in text-to-image mode" }
+            val identityInfo = if (params.conditioningReferences.isNotEmpty()) fetchObjectInfo(baseUrl).also {
+                IdentityEngine.validate(it, params.conditioningReferences.map { ref -> ref.kind })
+            } else null
+            require(!isTurbo || params.sourceImageBase64 == null) {
+                "Reference image generation is not yet supported by the Z-Image Turbo workflow"
+            }
+            val reference = params.sourceImageBase64?.let {
+                stage = "Preparing reference image"
+                uploadReference(baseUrl, it)
+            }
+            stage = "Submitting image request"
+            val workflow = if (isTurbo) {
+                ZImageTurboSupport.buildWorkflow(fetchObjectInfo(baseUrl), config.sdModel, params.prompt, params.width, params.height, seed)
+            } else buildDefaultWorkflow(
                 prompt = params.prompt,
                 negativePrompt = params.negativePrompt,
                 width = params.width,
                 height = params.height,
                 steps = params.steps,
                 cfgScale = params.cfgScale,
-                sampler = config.sampler.lowercase().replace(" ", "_"),
+                sampler = params.sampler.lowercase().replace(" ", "_"),
                 checkpoint = config.sdModel,
-                seed = seed
+                seed = seed,
+                reference = reference,
+                denoise = params.denoisingStrength.coerceIn(0.05f, 0.95f)
             )
-            val payload = buildJsonObject { put("prompt", json.parseToJsonElement(workflow)) }
+            var graph = json.parseToJsonElement(workflow).jsonObject
+            if (identityInfo != null) {
+                stage = "Uploading selected character references"
+                val references = params.conditioningReferences.map {
+                    IdentityEngine.Reference(uploadReference(baseUrl, it.imageBase64), it.kind, it.strength)
+                }
+                graph = IdentityEngine.apply(identityInfo, graph, references)
+            }
+            stage = "Submitting image request"
+            val payload = buildJsonObject { put("prompt", graph) }
             val request = Request.Builder()
                 .url("$baseUrl/prompt")
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
@@ -190,7 +268,48 @@ class ComfyUiBackend(
             val jobId = json.parseToJsonElement(responseBody).jsonObject["prompt_id"]
                 ?.jsonPrimitive?.contentOrNull ?: error("No prompt_id returned")
             promptId = jobId
-            stage = "Checking generation history"
+            val pending = PendingImageJob(promptId = jobId, baseUrl = baseUrl)
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { imageJobStore.save(pending) }
+            stage = "Recovering generation result"
+            deliverJob(pending) { emit(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val job = promptId?.let { " (job $it)" }.orEmpty()
+            emit(GenerationState.Error("$stage$job: ${e.message ?: "Generation failed"}"))
+        }
+    }
+
+    private class TerminalImageJobException(message: String) : IOException(message)
+
+    private suspend fun deliverJob(job: PendingImageJob, deliver: suspend (GenerationState) -> Unit) {
+        val image = try {
+            awaitImage(job.baseUrl, job.promptId)
+        } catch (e: TerminalImageJobException) {
+            withContext(Dispatchers.IO) { imageJobStore.remove(job.promptId, job.baseUrl) }
+            throw e
+        }
+        deliver(GenerationState.Complete(imageBase64 = image))
+        withContext(Dispatchers.IO) { imageJobStore.remove(job.promptId, job.baseUrl) }
+    }
+
+    /** Explicit recovery returns an image to the requesting screen, never to an arbitrary chat. */
+    fun recover(job: PendingImageJob): Flow<GenerationState> = flow {
+        emit(GenerationState.Starting)
+        try {
+            require(job.baseUrl == getBaseUrl()) { "Restore the original ComfyUI server URL first" }
+            require(withContext(Dispatchers.IO) { imageJobStore.load().any { it.promptId == job.promptId && it.baseUrl == job.baseUrl } }) {
+                "This image job is no longer pending"
+            }
+            deliverJob(job) { emit(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emit(GenerationState.Error("Recovery failed for ${job.promptId}: ${e.message}"))
+        }
+    }
+
+    private suspend fun awaitImage(baseUrl: String, jobId: String): String {
             val startedAt = android.os.SystemClock.elapsedRealtime()
             while (android.os.SystemClock.elapsedRealtime() - startedAt < 600_000L) {
                 delay(1500)
@@ -206,13 +325,13 @@ class ComfyUiBackend(
                 val status = job["status"]?.jsonObject
                 val statusName = status?.get("status_str")?.jsonPrimitive?.contentOrNull
                 if (statusName == "error") {
-                    error("ComfyUI execution failed: ${status?.get("messages").toString().take(500)}")
+                    throw TerminalImageJobException("ComfyUI execution failed: ${status?.get("messages").toString().take(500)}")
                 }
                 val images = job["outputs"]?.jsonObject?.get("9")?.jsonObject?.get("images")?.jsonArray
                 val firstImage = images?.firstOrNull()?.jsonObject
                 if (firstImage == null) {
                     if (status?.get("completed")?.jsonPrimitive?.booleanOrNull == true) {
-                        error("ComfyUI completed without an image")
+                        throw TerminalImageJobException("ComfyUI completed without an image")
                     }
                     continue
                 }
@@ -220,7 +339,6 @@ class ComfyUiBackend(
                     ?: error("ComfyUI output filename missing")
                 val subfolder = firstImage["subfolder"]?.jsonPrimitive?.contentOrNull ?: ""
                 val imageType = firstImage["type"]?.jsonPrimitive?.contentOrNull ?: "output"
-                stage = "Downloading completed image"
                 val imageUrl = "$baseUrl/view".toHttpUrl().newBuilder()
                     .addQueryParameter("filename", filename)
                     .addQueryParameter("subfolder", subfolder)
@@ -228,16 +346,9 @@ class ComfyUiBackend(
                     .build()
                 val bytes = readWithRetry(Request.Builder().url(imageUrl).get().build())
                 check(bytes.isNotEmpty()) { "Empty image response" }
-                emit(GenerationState.Complete(imageBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP)))
-                return@flow
+                return Base64.encodeToString(bytes, Base64.NO_WRAP)
             }
             error("Timed out waiting for ComfyUI; the job may still finish on the server")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val job = promptId?.let { " (job $it)" }.orEmpty()
-            emit(GenerationState.Error("$stage$job: ${e.message ?: "Generation failed"}"))
-        }
     }
 
     override suspend fun interrupt(): Result<Unit> {
@@ -265,13 +376,36 @@ class ComfyUiBackend(
         cfgScale: Float,
         sampler: String,
         checkpoint: String,
-        seed: Long
+        seed: Long,
+        reference: String? = null,
+        denoise: Float = 0.55f
     ): String {
         // Minimal ComfyUI workflow: CheckpointLoader → KSampler → VAEDecode → SaveImage
         val escapedPrompt = JsonPrimitive(prompt).toString()
         val escapedNeg = JsonPrimitive(negativePrompt).toString()
         val escapedCheckpoint = JsonPrimitive(checkpoint).toString()
         val escapedSampler = JsonPrimitive(sampler).toString()
+        val latentNodes = if (reference == null) """
+            "5": {
+                "class_type": "EmptyLatentImage",
+                "inputs": {"width": $width, "height": $height, "batch_size": 1}
+            }
+        """.trimIndent() else """
+            "10": {
+                "class_type": "LoadImage",
+                "inputs": {"image": ${JsonPrimitive(reference)}}
+            },
+            "11": {
+                "class_type": "ImageScale",
+                "inputs": {"image": ["10", 0], "upscale_method": "lanczos",
+                    "width": $width, "height": $height, "crop": "center"}
+            },
+            "5": {
+                "class_type": "VAEEncode",
+                "inputs": {"pixels": ["11", 0], "vae": ["4", 2]}
+            }
+        """.trimIndent()
+        val effectiveDenoise = if (reference == null) 1f else denoise
         return """
         {
             "3": {
@@ -282,7 +416,7 @@ class ComfyUiBackend(
                     "cfg": $cfgScale,
                     "sampler_name": $escapedSampler,
                     "scheduler": "normal",
-                    "denoise": 1,
+                    "denoise": $effectiveDenoise,
                     "model": ["4", 0],
                     "positive": ["6", 0],
                     "negative": ["7", 0],
@@ -295,14 +429,7 @@ class ComfyUiBackend(
                     "ckpt_name": $escapedCheckpoint
                 }
             },
-            "5": {
-                "class_type": "EmptyLatentImage",
-                "inputs": {
-                    "width": $width,
-                    "height": $height,
-                    "batch_size": 1
-                }
-            },
+            $latentNodes,
             "6": {
                 "class_type": "CLIPTextEncode",
                 "inputs": {
@@ -327,7 +454,7 @@ class ComfyUiBackend(
             "9": {
                 "class_type": "SaveImage",
                 "inputs": {
-                    "filename_prefix": "PocketTavern",
+                    "filename_prefix": "BaeAI",
                     "images": ["8", 0]
                 }
             }

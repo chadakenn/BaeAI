@@ -151,7 +151,8 @@ data class GalleryImage(
     val imagePath: String,
     val chatFileName: String,
     val timestamp: Long,
-    val messageIndex: Int
+    val messageIndex: Int,
+    val isFavorite: Boolean = false
 )
 
 private const val CONTINUE_PROMPT =
@@ -380,6 +381,8 @@ class ChatViewModel @Inject constructor(
             sb.append("}")
         }
         sb.append("],")
+        sb.append("\"chatFileName\":").append(jsonString(state.currentChatFileName.orEmpty())).append(",")
+        sb.append("\"characterKey\":").append(jsonString(character?.avatar ?: character?.name.orEmpty())).append(",")
         sb.append("\"personaName\":").append(jsonString(_currentUserName)).append(",")
         sb.append("\"apiType\":").append(jsonString(_currentConfig.displayName))
         sb.append("}")
@@ -1206,7 +1209,7 @@ No preamble, no explanation. Just the numbered list."""
                         val contentValues = ContentValues().apply {
                             put(MediaStore.Images.Media.DISPLAY_NAME, filename)
                             put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/PocketTavern")
+                            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/BaeAI")
                         }
                         val uri = context.contentResolver.insert(
                             MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues
@@ -1217,7 +1220,7 @@ No preamble, no explanation. Just the numbered list."""
                     } else {
                         val dir = File(
                             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                            "PocketTavern"
+                            "BaeAI"
                         ).also { it.mkdirs() }
                         FileOutputStream(File(dir, filename)).use { out ->
                             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
@@ -1279,7 +1282,33 @@ No preamble, no explanation. Just the numbered list."""
         }
     }
 
+    private val galleryPreferences by lazy {
+        context.getSharedPreferences("baeai_gallery", Context.MODE_PRIVATE)
+    }
+
+    private fun favoritePaths(): Set<String> =
+        galleryPreferences.getStringSet("favorites", emptySet())?.toSet().orEmpty()
+
+    fun toggleGalleryFavorite(image: GalleryImage) {
+        if (_uiState.value.galleryImages.none { it.imagePath == image.imagePath }) return
+        val paths = favoritePaths().toMutableSet()
+        val favorite = if (paths.contains(image.imagePath)) {
+            paths.remove(image.imagePath)
+            false
+        } else {
+            paths.add(image.imagePath)
+            true
+        }
+        galleryPreferences.edit().putStringSet("favorites", paths).apply()
+        _uiState.update { state ->
+            state.copy(galleryImages = state.galleryImages.map {
+                if (it.imagePath == image.imagePath) it.copy(isFavorite = favorite) else it
+            })
+        }
+    }
+
     private suspend fun collectCharacterImages(characterName: String): List<GalleryImage> {
+        val favorites = favoritePaths()
         val chats = localRepository.getCharacterChats(characterName).getOrNull() ?: return emptyList()
         val images = mutableListOf<GalleryImage>()
         for (chatInfo in chats) {
@@ -1289,7 +1318,7 @@ No preamble, no explanation. Just the numbered list."""
                 val file = File(context.filesDir, path)
                 if (!file.exists()) return@forEachIndexed
                 val ts = file.name.removeSuffix(".png").toLongOrNull() ?: file.lastModified()
-                images.add(GalleryImage(path, chatInfo.fileName, ts, index))
+                images.add(GalleryImage(path, chatInfo.fileName, ts, index, path in favorites))
             }
         }
         return images.sortedByDescending { it.timestamp }
@@ -1310,7 +1339,7 @@ No preamble, no explanation. Just the numbered list."""
                         val contentValues = ContentValues().apply {
                             put(MediaStore.Images.Media.DISPLAY_NAME, filename)
                             put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/PocketTavern")
+                            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/BaeAI")
                         }
                         val uri = context.contentResolver.insert(
                             MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues
@@ -1321,7 +1350,7 @@ No preamble, no explanation. Just the numbered list."""
                     } else {
                         val dir = File(
                             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                            "PocketTavern"
+                            "BaeAI"
                         ).also { it.mkdirs() }
                         FileOutputStream(File(dir, filename)).use { out ->
                             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
@@ -1340,7 +1369,11 @@ No preamble, no explanation. Just the numbered list."""
             withContext(Dispatchers.IO) {
                 // Delete image file
                 val imageFile = File(context.filesDir, image.imagePath)
-                imageFile.delete()
+                if (imageFile.exists() && !imageFile.delete()) {
+                    _uiState.update { it.copy(error = "Could not delete image") }
+                    return@withContext
+                }
+                galleryPreferences.edit().putStringSet("favorites", favoritePaths() - image.imagePath).apply()
             }
             // Refresh gallery
             val characterName = _uiState.value.character?.name ?: return@launch
@@ -1618,7 +1651,12 @@ No preamble, no explanation. Just the numbered list."""
             // history so the LLM has full scene context for hidden generation.
             val messages = _uiState.value.messages
             val character = _uiState.value.character
-            val contextPrompt = buildString {
+            val scopedSceneMarker = "[BAE_SCENE_SNAPSHOT_V1]\n"
+            val contextPrompt = if (prompt.startsWith(scopedSceneMarker)) {
+                // The scene painter supplies a bounded historical snapshot; adding live history
+                // here would leak newer turns into historical image requests.
+                prompt.removePrefix(scopedSceneMarker)
+            } else buildString {
                 if (character != null) {
                     append("Character: ").append(character.name).append("\n")
                     if (character.description.isNotBlank()) {
@@ -1790,9 +1828,25 @@ No preamble, no explanation. Just the numbered list."""
         when (type) {
             "image" -> {
                 if (imageBase64.isBlank()) return
-                // Save image to file, then insert a narrator message with imagePath
+                // Bind the result to the chat that requested it, not whichever chat
+                // happens to be open when an asynchronous image finishes.
+                val origin = _uiState.value
+                val originChat = origin.currentChatFileName
+                val originCharacter = origin.character?.avatar ?: origin.character?.name.orEmpty()
+                if (options.has("chatFileName") &&
+                    options.optString("chatFileName") != originChat.orEmpty()) return
+                if (options.has("characterKey") &&
+                    options.optString("characterKey") != originCharacter) return
                 val imagePath = withContext(Dispatchers.IO) {
-                    saveExtensionImage(imageBase64)
+                    saveExtensionImage(imageBase64, originChat)
+                }
+                val current = _uiState.value
+                if (current.currentChatFileName != originChat ||
+                    (current.character?.avatar ?: current.character?.name.orEmpty()) != originCharacter) {
+                    if (imagePath != null) withContext(Dispatchers.IO) {
+                        File(context.filesDir, imagePath).delete()
+                    }
+                    return
                 }
                 if (imagePath != null) {
                     val imageMessage = ChatMessage(
@@ -1815,10 +1869,9 @@ No preamble, no explanation. Just the numbered list."""
     }
 
     /** Save a base64 image to the chat_images directory and return the relative path. */
-    private fun saveExtensionImage(base64: String): String? {
+    private fun saveExtensionImage(base64: String, chatFileName: String?): String? {
         return try {
             val imageBytes = Base64.decode(base64, Base64.DEFAULT)
-            val chatFileName = _uiState.value.currentChatFileName
             val dir = File(context.filesDir, "chat_images/$chatFileName").also { it.mkdirs() }
             val filename = "${System.currentTimeMillis()}.png"
             val file = File(dir, filename)

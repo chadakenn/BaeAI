@@ -1,6 +1,7 @@
 package com.pockettavern.app.ui.screens.settings
 
 import com.pockettavern.app.R
+import com.pockettavern.app.ui.screens.identity.IdentityProfilesPanel
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -67,6 +68,26 @@ fun ImageGenSettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            item {
+                var showProfiles by remember { mutableStateOf(false) }
+                ImageGenSectionCard {
+                    OutlinedButton(onClick = { showProfiles = !showProfiles }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (showProfiles) "Hide character references" else "Manage character references")
+                    }
+                    if (showProfiles) IdentityProfilesPanel()
+                }
+            }
+            if (config.activeBackendType == ImageGenBackendType.COMFYUI) {
+                item {
+                    ImageGenSectionCard {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Unload dedicated Ollama model before images", modifier = Modifier.weight(1f))
+                            Switch(checked = config.unloadDedicatedOllamaBeforeImage, onCheckedChange = viewModel::updateGpuUnload)
+                        }
+                        Text("Optional: free VRAM on a shared GPU. Enable only if your selected Ollama model is dedicated to BaeAI and no other clients are using it. Chat may take longer to resume. Requires Ollama port 11434 on the same host as ComfyUI.", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
             // ── Backend Selector ─────────────────────────────────────
             item {
                 ImageGenSectionCard {
