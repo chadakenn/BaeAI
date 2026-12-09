@@ -73,9 +73,23 @@ fun ImageStudioScreen(
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = state.useBaeIdentity, onCheckedChange = viewModel::setUseBaeIdentity, enabled = !state.isGenerating)
-                Text("Use Bae identity")
+                Text("Include Bae appearance description")
             }
-            Text("Chat scene and reference-profile integration are not available in Studio yet.", style = MaterialTheme.typography.bodySmall)
+            Text("Character reference conditioning", style = MaterialTheme.typography.titleMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = state.selectedProfileId == null, onClick = { viewModel.selectProfile(null) }, enabled = !state.isGenerating)
+                Text("No reference photos")
+            }
+            state.profiles.forEach { profile ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = state.selectedProfileId == profile.characterId, onClick = { viewModel.selectProfile(profile.characterId) },
+                        enabled = !state.isGenerating && profile.references.isNotEmpty())
+                    Text(profile.displayName + " (" + profile.references.size + " photos)")
+                }
+            }
+            TextButton(onClick = viewModel::refreshProfiles, enabled = !state.isGenerating) { Text("Refresh profiles") }
+            Text("Manage profiles in Image Generation settings. Selecting a profile sends its first three reference photos to your configured ComfyUI server, which retains uploaded inputs. Requires SDXL and IP-Adapter Plus; no Z-Image support yet.", style = MaterialTheme.typography.bodySmall)
+            Text("Chat scene memory is not available in Studio yet.", style = MaterialTheme.typography.bodySmall)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = state.saveToGallery, onCheckedChange = viewModel::setSaveToGallery, enabled = !state.isGenerating)
                 Text("Automatically save to private Studio gallery")
