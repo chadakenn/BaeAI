@@ -1,10 +1,8 @@
 package com.pockettavern.app.data.remote.imagegen
 
-import com.pockettavern.app.data.local.SettingsDataStore
 import com.pockettavern.app.domain.model.Result
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import okhttp3.OkHttpClient
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -14,10 +12,7 @@ import javax.inject.Singleton
  * and serializes image jobs so they do not overlap. Ollama reloads naturally on next chat.
  */
 @Singleton
-class GpuCoordinator @Inject constructor(
-    private val httpClient: OkHttpClient,
-    private val settingsDataStore: SettingsDataStore
-) {
+class GpuCoordinator @Inject constructor() {
     private val mutex = Mutex()
     private var imageJobActive = false
 
