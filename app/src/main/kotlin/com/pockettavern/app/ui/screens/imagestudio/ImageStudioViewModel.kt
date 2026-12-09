@@ -6,6 +6,7 @@ import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.pockettavern.app.data.repository.ImageGenRepository
+import com.pockettavern.app.data.local.PendingImageJob
 import com.pockettavern.app.domain.model.ForgeGenerationParams
 import com.pockettavern.app.domain.model.GenerationState
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -27,6 +28,7 @@ data class ImageStudioUiState(
     val negativePrompt: String = "blurry, low quality, distorted, deformed, bad anatomy",
     val useBaeIdentity: Boolean = false,
     val savedImages: List<String> = emptyList(),
+    val pendingJobs: List<PendingImageJob> = emptyList(),
     val saveToGallery: Boolean = false,
     val width: Int = 512,
     val height: Int = 768,
@@ -50,7 +52,7 @@ class ImageStudioViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(ImageStudioUiState())
     val uiState: StateFlow<ImageStudioUiState> = _uiState.asStateFlow()
 
-    init { refreshGallery() }
+    init { refreshGallery(); refreshPendingJobs() }
 
     private val baeIdentityPrompt =
         "adult woman, black hair with purple highlights, hazel-green eyes, tattoos, curvy figure, gothic/alternative styling, realistic skin, attractive adult appearance"
@@ -125,12 +127,52 @@ class ImageStudioViewModel @Inject constructor(
                 _uiState.update { it.copy(errorMessage = e.message ?: "Generation failed", statusMessage = null) }
             } finally {
                 _uiState.update { it.copy(isGenerating = false) }
+                refreshPendingJobs()
             }
         }
     }
 
     fun regenerate() {
         generate()
+    }
+
+    fun refreshPendingJobs() {
+        viewModelScope.launch {
+            try {
+                val jobs = imageGenRepository.pendingJobs().sortedByDescending { it.submittedAt }
+                _uiState.update { it.copy(pendingJobs = jobs) }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = "Cannot read pending jobs: ${e.message}") }
+            }
+        }
+    }
+
+    fun recoverJob(job: PendingImageJob) {
+        if (_uiState.value.isGenerating || job !in _uiState.value.pendingJobs) return
+        _uiState.update { it.copy(isGenerating = true, errorMessage = null, statusMessage = "Recovering existing job…", progress = 0f) }
+        viewModelScope.launch {
+            try {
+                imageGenRepository.recoverImage(job).collect { result ->
+                    when (result) {
+                        is GenerationState.Complete -> {
+                            _uiState.update { it.copy(generatedImageBase64 = result.imageBase64, progress = 1f, statusMessage = "Recovered original image") }
+                            // Save recovered results locally even when ordinary auto-save is off.
+                            // A recovery never inserts the image into a conversation.
+                            saveToGallery(result.imageBase64)
+                        }
+                        is GenerationState.Error -> _uiState.update { it.copy(errorMessage = result.message, statusMessage = null) }
+                        else -> {}
+                    }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Recovery failed", statusMessage = null) }
+            } finally {
+                _uiState.update { it.copy(isGenerating = false) }
+                refreshPendingJobs()
+            }
+        }
     }
 
     private fun buildPrompt(state: ImageStudioUiState): String {
