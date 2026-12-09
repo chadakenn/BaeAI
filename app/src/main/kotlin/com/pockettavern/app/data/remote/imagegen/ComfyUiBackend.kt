@@ -215,6 +215,11 @@ class ComfyUiBackend(
             }
             val seed = if (params.seed == -1) (0..Int.MAX_VALUE).random().toLong() else params.seed.toLong()
             val isTurbo = ZImageTurboSupport.isTurbo(config.sdModel)
+            require(params.conditioningReferences.size <= 3) { "Up to three active reference images are supported" }
+            require(params.conditioningReferences.isEmpty() || (!isTurbo && params.sourceImageBase64 == null)) { "IP-Adapter requires a compatible SDXL checkpoint in text-to-image mode" }
+            val identityInfo = if (params.conditioningReferences.isNotEmpty()) fetchObjectInfo(baseUrl).also {
+                IdentityEngine.validate(it, params.conditioningReferences.map { ref -> ref.kind })
+            } else null
             require(!isTurbo || params.sourceImageBase64 == null) {
                 "Reference image generation is not yet supported by the Z-Image Turbo workflow"
             }
@@ -238,7 +243,16 @@ class ComfyUiBackend(
                 reference = reference,
                 denoise = params.denoisingStrength.coerceIn(0.05f, 0.95f)
             )
-            val payload = buildJsonObject { put("prompt", json.parseToJsonElement(workflow)) }
+            var graph = json.parseToJsonElement(workflow).jsonObject
+            if (identityInfo != null) {
+                stage = "Uploading selected character references"
+                val references = params.conditioningReferences.map {
+                    IdentityEngine.Reference(uploadReference(baseUrl, it.imageBase64), it.kind, it.strength)
+                }
+                graph = IdentityEngine.apply(identityInfo, graph, references)
+            }
+            stage = "Submitting image request"
+            val payload = buildJsonObject { put("prompt", graph) }
             val request = Request.Builder()
                 .url("$baseUrl/prompt")
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
