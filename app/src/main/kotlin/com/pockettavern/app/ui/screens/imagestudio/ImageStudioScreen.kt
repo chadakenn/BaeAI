@@ -75,17 +75,10 @@ fun ImageStudioScreen(
                 Checkbox(checked = state.useBaeIdentity, onCheckedChange = viewModel::setUseBaeIdentity, enabled = !state.isGenerating)
                 Text("Use Bae identity")
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = state.useSceneMemory, onCheckedChange = viewModel::setUseSceneMemory, enabled = !state.isGenerating)
-                Text("Use current scene memory")
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = state.useAvatarReference, onCheckedChange = viewModel::setUseAvatarReference, enabled = !state.isGenerating)
-                Text("Use avatar as reference")
-            }
+            Text("Chat scene and reference-profile integration are not available in Studio yet.", style = MaterialTheme.typography.bodySmall)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = state.saveToGallery, onCheckedChange = viewModel::setSaveToGallery, enabled = !state.isGenerating)
-                Text("Save to gallery")
+                Text("Automatically save to private Studio gallery")
             }
 
             Text("Advanced", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
@@ -178,6 +171,10 @@ fun ImageStudioScreen(
                 }
             }
 
+            if (!state.isGenerating) {
+                state.statusMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+
             state.generatedImageBase64?.let { b64 ->
                 val bitmap = remember(b64) {
                     try {
@@ -193,9 +190,40 @@ fun ImageStudioScreen(
                         contentDescription = "Generated image",
                         modifier = Modifier
                             .fillMaxWidth()
-                            .aspectRatio(state.width.toFloat() / state.height.toFloat().coerceAtLeast(1f))
+                            .aspectRatio(it.width.toFloat() / it.height.toFloat().coerceAtLeast(1f))
                     )
                 }
+                OutlinedButton(onClick = viewModel::saveCurrentImage, enabled = !state.isGenerating, modifier = Modifier.fillMaxWidth()) {
+                    Text("Save to Studio gallery")
+                }
+            }
+
+            Text("Studio gallery (${state.savedImages.size})", style = MaterialTheme.typography.titleMedium)
+            var selectedPath by remember { mutableStateOf<String?>(null) }
+            var deletePath by remember { mutableStateOf<String?>(null) }
+            state.savedImages.forEach { path ->
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { selectedPath = path }, modifier = Modifier.weight(1f)) {
+                        Text(java.io.File(path).name, maxLines = 1)
+                    }
+                    TextButton(onClick = { deletePath = path }) { Text("Delete") }
+                }
+            }
+            selectedPath?.let { path ->
+                val preview = remember(path) {
+                    BitmapFactory.decodeFile(path)?.asImageBitmap()
+                }
+                AlertDialog(onDismissRequest = { selectedPath = null },
+                    title = { Text("Saved image") },
+                    text = { if (preview != null) Image(preview, contentDescription = "Saved image", modifier = Modifier.fillMaxWidth()) else Text("Image unavailable") },
+                    confirmButton = { TextButton(onClick = { selectedPath = null }) { Text("Close") } })
+            }
+            deletePath?.let { path ->
+                AlertDialog(onDismissRequest = { deletePath = null },
+                    title = { Text("Delete saved image?") },
+                    text = { Text("This removes the local Studio copy.") },
+                    confirmButton = { TextButton(onClick = { viewModel.deleteSavedImage(path); deletePath = null }) { Text("Delete") } },
+                    dismissButton = { TextButton(onClick = { deletePath = null }) { Text("Cancel") } })
             }
         }
     }
