@@ -6,6 +6,8 @@ import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.pockettavern.app.data.repository.ImageGenRepository
+import com.pockettavern.app.data.repository.IdentityRepository
+import com.pockettavern.app.domain.model.IdentityProfile
 import com.pockettavern.app.data.local.PendingImageJob
 import com.pockettavern.app.domain.model.ForgeGenerationParams
 import com.pockettavern.app.domain.model.GenerationState
@@ -27,6 +29,8 @@ data class ImageStudioUiState(
     val prompt: String = "",
     val negativePrompt: String = "blurry, low quality, distorted, deformed, bad anatomy",
     val useBaeIdentity: Boolean = false,
+    val profiles: List<IdentityProfile> = emptyList(),
+    val selectedProfileId: String? = null,
     val savedImages: List<String> = emptyList(),
     val pendingJobs: List<PendingImageJob> = emptyList(),
     val saveToGallery: Boolean = false,
@@ -46,16 +50,31 @@ data class ImageStudioUiState(
 @HiltViewModel
 class ImageStudioViewModel @Inject constructor(
     private val imageGenRepository: ImageGenRepository,
+    private val identityRepository: IdentityRepository,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ImageStudioUiState())
     val uiState: StateFlow<ImageStudioUiState> = _uiState.asStateFlow()
 
-    init { refreshGallery(); refreshPendingJobs() }
+    init { refreshGallery(); refreshPendingJobs(); refreshProfiles() }
 
     private val baeIdentityPrompt =
         "adult woman, black hair with purple highlights, hazel-green eyes, tattoos, curvy figure, gothic/alternative styling, realistic skin, attractive adult appearance"
+
+    fun refreshProfiles() {
+        viewModelScope.launch {
+            try {
+                val profiles = withContext(Dispatchers.IO) { identityRepository.listProfiles() }
+                _uiState.update { old -> old.copy(profiles = profiles, selectedProfileId = old.selectedProfileId?.takeIf { id -> profiles.any { it.characterId == id } }) }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { _uiState.update { it.copy(errorMessage = e.message ?: "Cannot load profiles") } }
+        }
+    }
+
+    fun selectProfile(id: String?) {
+        if (!_uiState.value.isGenerating) _uiState.update { it.copy(selectedProfileId = id) }
+    }
 
     fun updatePrompt(value: String) = _uiState.update { it.copy(prompt = value, errorMessage = null) }
     fun updateNegative(value: String) = _uiState.update { it.copy(negativePrompt = value) }
@@ -84,7 +103,9 @@ class ImageStudioViewModel @Inject constructor(
         viewModelScope.launch {
             try {
 
-            val finalPrompt = buildPrompt(state)
+            val profile = state.selectedProfileId?.let { id -> withContext(Dispatchers.IO) { requireNotNull(identityRepository.getProfile(id)) { "Reference profile no longer exists" } } }
+            val references = profile?.let { withContext(Dispatchers.IO) { identityRepository.conditioningReferences(it.characterId) } }.orEmpty()
+            val finalPrompt = listOfNotNull(profile?.appearance?.takeIf { it.isNotBlank() }, buildPrompt(state)).joinToString(", ")
             val params = ForgeGenerationParams(
                 prompt = finalPrompt,
                 negativePrompt = state.negativePrompt,
@@ -93,7 +114,8 @@ class ImageStudioViewModel @Inject constructor(
                 steps = state.steps,
                 cfgScale = state.cfg,
                 sampler = state.sampler,
-                seed = state.seed
+                seed = state.seed,
+                conditioningReferences = references
             )
 
             imageGenRepository.generateImageWithProgress(params).collect { genState ->
