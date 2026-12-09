@@ -146,12 +146,20 @@ class ComfyUiBackend(
                 ?.firstOrNull()?.jsonArray
                 ?.mapNotNull { it.jsonPrimitive.contentOrNull }
                 ?: error("ComfyUI did not return a checkpoint list")
-            Result.Success(models)
+            val turboModels = try {
+                ZImageTurboSupport.availableModels(fetchObjectInfo(baseUrl))
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+            Result.Success(models + turboModels)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.Error(Exception("Could not fetch ComfyUI checkpoints: ${e.message}", e))
         }
+    }
+
+    private suspend fun fetchObjectInfo(baseUrl: String): JsonObject {
+        val request = Request.Builder().url("$baseUrl/object_info").get().build()
+        return json.parseToJsonElement(readWithRetry(request).decodeToString()).jsonObject
     }
 
     // Upload only when the user explicitly enables reference-based generation.
@@ -203,19 +211,25 @@ class ComfyUiBackend(
                 "Select a ComfyUI checkpoint in Image Generation settings first"
             }
             val seed = if (params.seed == -1) (0..Int.MAX_VALUE).random().toLong() else params.seed.toLong()
+            val isTurbo = ZImageTurboSupport.isTurbo(config.sdModel)
+            require(!isTurbo || params.sourceImageBase64 == null) {
+                "Reference image generation is not yet supported by the Z-Image Turbo workflow"
+            }
             val reference = params.sourceImageBase64?.let {
                 stage = "Preparing reference image"
                 uploadReference(baseUrl, it)
             }
             stage = "Submitting image request"
-            val workflow = buildDefaultWorkflow(
+            val workflow = if (isTurbo) {
+                ZImageTurboSupport.buildWorkflow(fetchObjectInfo(baseUrl), config.sdModel, params.prompt, params.width, params.height, seed)
+            } else buildDefaultWorkflow(
                 prompt = params.prompt,
                 negativePrompt = params.negativePrompt,
                 width = params.width,
                 height = params.height,
                 steps = params.steps,
                 cfgScale = params.cfgScale,
-                sampler = config.sampler.lowercase().replace(" ", "_"),
+                sampler = params.sampler.lowercase().replace(" ", "_"),
                 checkpoint = config.sdModel,
                 seed = seed,
                 reference = reference,
