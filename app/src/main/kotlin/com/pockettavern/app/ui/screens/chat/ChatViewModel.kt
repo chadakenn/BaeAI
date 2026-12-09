@@ -380,7 +380,7 @@ class ChatViewModel @Inject constructor(
             sb.append("}")
         }
         sb.append("],")
-        sb.append("\"chatFileName\":").append(jsonString(state.currentChatFileName)).append(",")
+        sb.append("\"chatFileName\":").append(jsonString(state.currentChatFileName.orEmpty())).append(",")
         sb.append("\"characterKey\":").append(jsonString(character?.avatar ?: character?.name.orEmpty())).append(",")
         sb.append("\"personaName\":").append(jsonString(_currentUserName)).append(",")
         sb.append("\"apiType\":").append(jsonString(_currentConfig.displayName))
@@ -1803,7 +1803,7 @@ No preamble, no explanation. Just the numbered list."""
                 val originChat = origin.currentChatFileName
                 val originCharacter = origin.character?.avatar ?: origin.character?.name.orEmpty()
                 if (options.has("chatFileName") &&
-                    options.optString("chatFileName") != originChat) return
+                    options.optString("chatFileName") != originChat.orEmpty()) return
                 if (options.has("characterKey") &&
                     options.optString("characterKey") != originCharacter) return
                 val imagePath = withContext(Dispatchers.IO) {
@@ -1838,7 +1838,7 @@ No preamble, no explanation. Just the numbered list."""
     }
 
     /** Save a base64 image to the chat_images directory and return the relative path. */
-    private fun saveExtensionImage(base64: String, chatFileName: String): String? {
+    private fun saveExtensionImage(base64: String, chatFileName: String?): String? {
         return try {
             val imageBytes = Base64.decode(base64, Base64.DEFAULT)
             val dir = File(context.filesDir, "chat_images/$chatFileName").also { it.mkdirs() }
