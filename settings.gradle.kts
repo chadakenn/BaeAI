@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "PocketTavern"
+rootProject.name = "BaeAI"
 include(":app")
