@@ -116,11 +116,12 @@ object NetworkModule {
         apiProvider: @JvmSuppressWildcards () -> ForgeApi,
         @Named("Forge") forgeClient: OkHttpClient,
         settingsDataStore: SettingsDataStore,
-        mnnDiffusionEngine: com.pockettavern.app.data.local.inference.MnnDiffusionEngine
+        mnnDiffusionEngine: com.pockettavern.app.data.local.inference.MnnDiffusionEngine,
+        imageJobStore: com.pockettavern.app.data.local.ImageJobStore
     ): Map<ImageGenBackendType, @JvmSuppressWildcards ImageGenBackend> {
         return mapOf(
             ImageGenBackendType.SD_WEBUI to SdWebuiBackend(apiProvider),
-            ImageGenBackendType.COMFYUI to ComfyUiBackend(forgeClient, settingsDataStore),
+            ImageGenBackendType.COMFYUI to ComfyUiBackend(forgeClient, settingsDataStore, imageJobStore),
             ImageGenBackendType.DALLE to DalleBackend(forgeClient, settingsDataStore),
             ImageGenBackendType.STABILITY to StabilityBackend(forgeClient, settingsDataStore),
             ImageGenBackendType.POLLINATIONS to PollinationsBackend(forgeClient, settingsDataStore),
@@ -138,8 +139,10 @@ object NetworkModule {
     @Singleton
     fun provideImageGenRepository(
         backends: Map<ImageGenBackendType, @JvmSuppressWildcards ImageGenBackend>,
-        settingsDataStore: SettingsDataStore
-    ): ImageGenRepository = ImageGenRepository(backends, settingsDataStore)
+        settingsDataStore: SettingsDataStore,
+        gpuCoordinator: com.pockettavern.app.data.remote.imagegen.GpuCoordinator,
+        imageJobStore: com.pockettavern.app.data.local.ImageJobStore
+    ): ImageGenRepository = ImageGenRepository(backends, settingsDataStore, gpuCoordinator, imageJobStore)
 
     // ── CharaVault ────────────────────────────────────────────────────────────
 
