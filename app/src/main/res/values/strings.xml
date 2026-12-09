@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">PocketTavern</string>
+    <string name="app_name">BaeAI</string>
     <string name="no_chat_history">No chat history</string>
     <string name="injected_into_every_generation_for_this_group">Injected into every generation for this group. Describe the scenario, rules, or tone.</string>
     <string name="shared_lore_injected_into_every_generation_gr">Shared lore injected into every generation — group and solo chats. Use /addlore to append entries from any chat.</string>
@@ -216,7 +216,7 @@
     <string name="generate_with_ai">Generate with AI</string>
     <string name="remove_avatar">Remove Avatar</string>
     <string name="avatar">Avatar</string>
-    <string name="welcome_to_pockettavern">Welcome to PocketTavern</string>
+    <string name="welcome_to_pockettavern">Welcome to BaeAI</string>
     <string name="pockettavern_is_a_standalone_ai_character_cha">PocketTavern is a standalone AI character chat app for Android. Connect directly to any LLM backend, manage characters and chats locally, and take your AI companions anywhere — no server or PC required.</string>
     <string name="pockettavern_does_not_host_or_provide_any_ai">PocketTavern does not host or provide any AI models or content. You connect to your own LLM backends. Character cards are stored on your device.</string>
     <string name="help">Help</string>
