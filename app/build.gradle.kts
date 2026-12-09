@@ -14,6 +14,8 @@ val localProps = Properties().apply {
     if (f.exists()) load(f.inputStream())
 }
 
+val remoteOnly = providers.gradleProperty("baeRemoteOnly").orNull == "true"
+
 android {
     namespace = "com.pockettavern.app"
     compileSdk = 36  // required by Llamatik (llama.cpp GGUF); targetSdk stays 35
@@ -22,11 +24,11 @@ android {
     ndkVersion = "29.0.14206865"
 
     defaultConfig {
-        applicationId = "com.pockettavern.app"
+        applicationId = "com.chadakenn.baeai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 27
-        versionName = "2.3.4"
+        versionCode = 1
+        versionName = "0.1.0"
 
         // Stories (native ensemble) = private/dev feature for now. Visible in debug builds,
         // hidden in the public release (overridden false below). Keeps PocketTavern simple.
@@ -36,14 +38,14 @@ android {
         // point the downloader at, and none are published yet -- so it stays a debug/dev
         // feature and is hidden from the public release (overridden false below), which also
         // strips libMNN.so from the release APK. Flip both when real models exist.
-        buildConfigField("boolean", "MNN_SDXL_ENABLED", "true")
+        buildConfigField("boolean", "MNN_SDXL_ENABLED", (!remoteOnly).toString())
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Phones are arm64; dropping x86_64 ~halves the APK (large on-device native libs).
         ndk { abiFilters += "arm64-v8a" }
 
-        externalNativeBuild {
+        if (!remoteOnly) externalNativeBuild {
             cmake {
                 // c++_shared, not c++_static: PocketTavern already ships other native libs as
                 // prebuilt AARs (LiteRT-LM, Llamatik) -- statically linking libc++ into more
@@ -120,7 +122,7 @@ android {
         }
     }
 
-    externalNativeBuild {
+    if (!remoteOnly) externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
             // Pinned rather than left to AGP's default so the SDK-managed cmake/ninja package
