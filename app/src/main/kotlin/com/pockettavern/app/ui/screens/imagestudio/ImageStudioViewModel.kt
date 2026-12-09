@@ -159,7 +159,7 @@ class ImageStudioViewModel @Inject constructor(
                             _uiState.update { it.copy(generatedImageBase64 = result.imageBase64, progress = 1f, statusMessage = "Recovered original image") }
                             // Save recovered results locally even when ordinary auto-save is off.
                             // A recovery never inserts the image into a conversation.
-                            saveToGallery(result.imageBase64)
+                            saveToGallery(result.imageBase64, requireSuccess = true)
                         }
                         is GenerationState.Error -> _uiState.update { it.copy(errorMessage = result.message, statusMessage = null) }
                         else -> {}
@@ -201,7 +201,7 @@ class ImageStudioViewModel @Inject constructor(
         viewModelScope.launch { saveToGallery(image) }
     }
 
-    private suspend fun saveToGallery(base64: String) {
+    private suspend fun saveToGallery(base64: String, requireSuccess: Boolean = false) {
         try {
             withContext(Dispatchers.IO) {
                 val bytes = Base64.decode(base64, Base64.DEFAULT)
@@ -225,6 +225,7 @@ class ImageStudioViewModel @Inject constructor(
             throw e
         } catch (e: Exception) {
             _uiState.update { it.copy(errorMessage = "Gallery write failed: ${e.message}") }
+            if (requireSuccess) throw e
         }
     }
 
