@@ -1,5 +1,7 @@
 package com.pockettavern.app.domain.model
 
+data class ImageConditioningReference(val imageBase64: String, val kind: ReferenceKind, val strength: Float)
+
 data class ForgeGenerationParams(
     val prompt: String,
     val negativePrompt: String = "blurry, low quality, distorted, deformed, bad anatomy",
@@ -14,7 +16,8 @@ data class ForgeGenerationParams(
     /** How much to change the source image (0.0 = identical, 1.0 = ignore source). */
     val denoisingStrength: Float = 0.5f,
     /** CLIP skip (SD WebUI: CLIP_stop_at_last_layers). 0/1 = server default. */
-    val clipSkip: Int = 0
+    val clipSkip: Int = 0,
+    val conditioningReferences: List<ImageConditioningReference> = emptyList()
 )
 
 data class ForgeProgress(

@@ -6,6 +6,9 @@ import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.pockettavern.app.data.repository.ImageGenRepository
+import com.pockettavern.app.data.repository.IdentityRepository
+import com.pockettavern.app.domain.model.IdentityProfile
+import com.pockettavern.app.data.local.PendingImageJob
 import com.pockettavern.app.domain.model.ForgeGenerationParams
 import com.pockettavern.app.domain.model.GenerationState
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -26,7 +29,10 @@ data class ImageStudioUiState(
     val prompt: String = "",
     val negativePrompt: String = "blurry, low quality, distorted, deformed, bad anatomy",
     val useBaeIdentity: Boolean = false,
+    val profiles: List<IdentityProfile> = emptyList(),
+    val selectedProfileId: String? = null,
     val savedImages: List<String> = emptyList(),
+    val pendingJobs: List<PendingImageJob> = emptyList(),
     val saveToGallery: Boolean = false,
     val width: Int = 512,
     val height: Int = 768,
@@ -44,16 +50,31 @@ data class ImageStudioUiState(
 @HiltViewModel
 class ImageStudioViewModel @Inject constructor(
     private val imageGenRepository: ImageGenRepository,
+    private val identityRepository: IdentityRepository,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ImageStudioUiState())
     val uiState: StateFlow<ImageStudioUiState> = _uiState.asStateFlow()
 
-    init { refreshGallery() }
+    init { refreshGallery(); refreshPendingJobs(); refreshProfiles() }
 
     private val baeIdentityPrompt =
         "adult woman, black hair with purple highlights, hazel-green eyes, tattoos, curvy figure, gothic/alternative styling, realistic skin, attractive adult appearance"
+
+    fun refreshProfiles() {
+        viewModelScope.launch {
+            try {
+                val profiles = withContext(Dispatchers.IO) { identityRepository.listProfiles() }
+                _uiState.update { old -> old.copy(profiles = profiles, selectedProfileId = old.selectedProfileId?.takeIf { id -> profiles.any { it.characterId == id } }) }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { _uiState.update { it.copy(errorMessage = e.message ?: "Cannot load profiles") } }
+        }
+    }
+
+    fun selectProfile(id: String?) {
+        if (!_uiState.value.isGenerating) _uiState.update { it.copy(selectedProfileId = id) }
+    }
 
     fun updatePrompt(value: String) = _uiState.update { it.copy(prompt = value, errorMessage = null) }
     fun updateNegative(value: String) = _uiState.update { it.copy(negativePrompt = value) }
@@ -82,7 +103,9 @@ class ImageStudioViewModel @Inject constructor(
         viewModelScope.launch {
             try {
 
-            val finalPrompt = buildPrompt(state)
+            val profile = state.selectedProfileId?.let { id -> withContext(Dispatchers.IO) { requireNotNull(identityRepository.getProfile(id)) { "Reference profile no longer exists" } } }
+            val references = profile?.let { withContext(Dispatchers.IO) { identityRepository.conditioningReferences(it.characterId) } }.orEmpty()
+            val finalPrompt = listOfNotNull(profile?.appearance?.takeIf { it.isNotBlank() }, buildPrompt(state)).joinToString(", ")
             val params = ForgeGenerationParams(
                 prompt = finalPrompt,
                 negativePrompt = state.negativePrompt,
@@ -91,7 +114,8 @@ class ImageStudioViewModel @Inject constructor(
                 steps = state.steps,
                 cfgScale = state.cfg,
                 sampler = state.sampler,
-                seed = state.seed
+                seed = state.seed,
+                conditioningReferences = references
             )
 
             imageGenRepository.generateImageWithProgress(params).collect { genState ->
@@ -125,12 +149,52 @@ class ImageStudioViewModel @Inject constructor(
                 _uiState.update { it.copy(errorMessage = e.message ?: "Generation failed", statusMessage = null) }
             } finally {
                 _uiState.update { it.copy(isGenerating = false) }
+                refreshPendingJobs()
             }
         }
     }
 
     fun regenerate() {
         generate()
+    }
+
+    fun refreshPendingJobs() {
+        viewModelScope.launch {
+            try {
+                val jobs = imageGenRepository.pendingJobs().sortedByDescending { it.submittedAt }
+                _uiState.update { it.copy(pendingJobs = jobs) }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = "Cannot read pending jobs: ${e.message}") }
+            }
+        }
+    }
+
+    fun recoverJob(job: PendingImageJob) {
+        if (_uiState.value.isGenerating || job !in _uiState.value.pendingJobs) return
+        _uiState.update { it.copy(isGenerating = true, errorMessage = null, statusMessage = "Recovering existing job…", progress = 0f) }
+        viewModelScope.launch {
+            try {
+                imageGenRepository.recoverImage(job).collect { result ->
+                    when (result) {
+                        is GenerationState.Complete -> {
+                            _uiState.update { it.copy(generatedImageBase64 = result.imageBase64, progress = 1f, statusMessage = "Recovered original image") }
+                            // Save recovered results locally even when ordinary auto-save is off.
+                            // A recovery never inserts the image into a conversation.
+                            saveToGallery(result.imageBase64, requireSuccess = true)
+                        }
+                        is GenerationState.Error -> _uiState.update { it.copy(errorMessage = result.message, statusMessage = null) }
+                        else -> {}
+                    }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Recovery failed", statusMessage = null) }
+            } finally {
+                _uiState.update { it.copy(isGenerating = false) }
+                refreshPendingJobs()
+            }
+        }
     }
 
     private fun buildPrompt(state: ImageStudioUiState): String {
@@ -159,7 +223,7 @@ class ImageStudioViewModel @Inject constructor(
         viewModelScope.launch { saveToGallery(image) }
     }
 
-    private suspend fun saveToGallery(base64: String) {
+    private suspend fun saveToGallery(base64: String, requireSuccess: Boolean = false) {
         try {
             withContext(Dispatchers.IO) {
                 val bytes = Base64.decode(base64, Base64.DEFAULT)
@@ -183,6 +247,7 @@ class ImageStudioViewModel @Inject constructor(
             throw e
         } catch (e: Exception) {
             _uiState.update { it.copy(errorMessage = "Gallery write failed: ${e.message}") }
+            if (requireSuccess) throw e
         }
     }
 

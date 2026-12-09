@@ -73,9 +73,23 @@ fun ImageStudioScreen(
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = state.useBaeIdentity, onCheckedChange = viewModel::setUseBaeIdentity, enabled = !state.isGenerating)
-                Text("Use Bae identity")
+                Text("Include Bae appearance description")
             }
-            Text("Chat scene and reference-profile integration are not available in Studio yet.", style = MaterialTheme.typography.bodySmall)
+            Text("Character reference conditioning", style = MaterialTheme.typography.titleMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = state.selectedProfileId == null, onClick = { viewModel.selectProfile(null) }, enabled = !state.isGenerating)
+                Text("No reference photos")
+            }
+            state.profiles.forEach { profile ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = state.selectedProfileId == profile.characterId, onClick = { viewModel.selectProfile(profile.characterId) },
+                        enabled = !state.isGenerating && profile.references.isNotEmpty())
+                    Text(profile.displayName + " (" + profile.references.size + " photos)")
+                }
+            }
+            TextButton(onClick = viewModel::refreshProfiles, enabled = !state.isGenerating) { Text("Refresh profiles") }
+            Text("Manage profiles in Image Generation settings. Selecting a profile sends its first three reference photos to your configured ComfyUI server, which retains uploaded inputs. Requires SDXL and IP-Adapter Plus; no Z-Image support yet.", style = MaterialTheme.typography.bodySmall)
+            Text("Chat scene memory is not available in Studio yet.", style = MaterialTheme.typography.bodySmall)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = state.saveToGallery, onCheckedChange = viewModel::setSaveToGallery, enabled = !state.isGenerating)
                 Text("Automatically save to private Studio gallery")
@@ -195,6 +209,22 @@ fun ImageStudioScreen(
                 }
                 OutlinedButton(onClick = viewModel::saveCurrentImage, enabled = !state.isGenerating, modifier = Modifier.fillMaxWidth()) {
                     Text("Save to Studio gallery")
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text("Pending image jobs (${state.pendingJobs.size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                TextButton(onClick = viewModel::refreshPendingJobs, enabled = !state.isGenerating) { Text("Refresh") }
+            }
+            if (state.pendingJobs.isEmpty()) {
+                Text("No interrupted jobs found.", style = MaterialTheme.typography.bodySmall)
+            } else {
+                Text("Recover the original server result without submitting a new prompt. Recovered images are saved privately here, not inserted into chat.", style = MaterialTheme.typography.bodySmall)
+                state.pendingJobs.forEach { job ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(job.submittedAt)) + "\n" + job.promptId.take(12), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { viewModel.recoverJob(job) }, enabled = !state.isGenerating) { Text("Recover") }
+                    }
                 }
             }
 

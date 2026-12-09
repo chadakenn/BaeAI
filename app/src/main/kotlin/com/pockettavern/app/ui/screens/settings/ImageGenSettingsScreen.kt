@@ -1,6 +1,7 @@
 package com.pockettavern.app.ui.screens.settings
 
 import com.pockettavern.app.R
+import com.pockettavern.app.ui.screens.identity.IdentityProfilesPanel
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -67,6 +68,15 @@ fun ImageGenSettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            item {
+                var showProfiles by remember { mutableStateOf(false) }
+                ImageGenSectionCard {
+                    OutlinedButton(onClick = { showProfiles = !showProfiles }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (showProfiles) "Hide character references" else "Manage character references")
+                    }
+                    if (showProfiles) IdentityProfilesPanel()
+                }
+            }
             // ── Backend Selector ─────────────────────────────────────
             item {
                 ImageGenSectionCard {
