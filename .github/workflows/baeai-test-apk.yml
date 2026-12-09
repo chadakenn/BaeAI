@@ -1,7 +1,7 @@
 name: BaeAI Android test APK
 on:
   push:
-    branches: [feature/comfyui-reliability, feature/v02-scene-memory, feature/grok-image-studio, feature/grok-identity-engine]
+    branches: [feature/comfyui-reliability, feature/v02-scene-memory, feature/grok-image-studio, feature/grok-identity-engine, feature/grok-image-performance]
   workflow_dispatch:
 permissions:
   contents: read
