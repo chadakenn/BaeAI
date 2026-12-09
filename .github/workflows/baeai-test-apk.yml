@@ -11,11 +11,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
       - name: Run scene regression tests
-        run: node --test tests/scene-painter.test.cjs
+        run: |
+          node --version
+          node --test tests/scene-painter.test.cjs
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
