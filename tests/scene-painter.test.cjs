@@ -19,14 +19,14 @@ function fixture(raw) {
     extension_settings: {}, getContext: () => context, log() {}, saveSettings() {},
     setStatus() {}, registerMessageActions() {}, getCharacterAvatar: () => '',
     eventSource: { on: (event, cb) => {callbacks[event] = cb;} },
-    events: {MESSAGE_LONG_PRESSED: 'long', CHAT_CHANGED: 'chat', CHARACTER_CHANGED: 'character', BUTTON_CLICKED: 'click'},
+    events: {MESSAGE_LONG_PRESSED: 'long', CHAT_CHANGED: 'chat', CHARACTER_CHANGED: 'character', BUTTON_CLICKED: 'click', GENERATION_STOPPED: 'stopped'},
     generateHidden: async prompt => {hidden.push(prompt); return raw;},
     generateImage: (prompt, options) => {requests.push({prompt, options}); return new Promise(resolve => {resolveImage=resolve;});},
     insertMessage: (text, options) => inserts.push(options)
   };
   vm.runInNewContext(source, {PT});
   const flush = () => new Promise(resolve => setImmediate(resolve));
-  return {context, inserts, requests, hidden, callbacks, flush, finishImage: () => resolveImage('image-bytes'),
+  return {context, inserts, requests, hidden, callbacks, flush, settings: PT.extension_settings['pt-scene-painter'], finishImage: () => resolveImage('image-bytes'),
     start(index) {callbacks.long({messageIndex:index});callbacks.click({action:'sp_portrait'});} };
 }
 
@@ -63,4 +63,30 @@ test('repeated clicks during active generation submit once', async () => {
   assert.equal(f.requests.length,1);
   f.finishImage(); await f.flush();
   assert.equal(f.inserts.length,1);
+});
+
+
+test('opt-in direct photo requests trigger after a reply, only once', async () => {
+  const f = fixture('{"location":"parked car"}');
+  f.settings.naturalRequests = true;
+  f.callbacks.stopped(); f.callbacks.stopped(); await f.flush();
+  assert.equal(f.requests.length,1);
+  f.finishImage(); await f.flush();
+  f.callbacks.stopped(); await f.flush();
+  assert.equal(f.requests.length,1);
+  assert.equal(f.inserts.length,1);
+});
+
+test('direct photo requests are disabled by default', async () => {
+  const f = fixture('{"location":"couch"}');
+  f.callbacks.stopped(); await f.flush();
+  assert.equal(f.requests.length,0);
+});
+
+test('ordinary conversation does not start an automatic photo', async () => {
+  const f = fixture('{"location":"couch"}');
+  f.settings.naturalRequests = true;
+  f.context.recentMessages[1].text = 'What are you doing?';
+  f.callbacks.stopped(); await f.flush();
+  assert.equal(f.requests.length,0);
 });
