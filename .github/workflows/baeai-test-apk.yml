@@ -1,7 +1,7 @@
 name: BaeAI Android test APK
 on:
   push:
-    branches: [feature/comfyui-reliability]
+    branches: [feature/comfyui-reliability, feature/v02-scene-memory]
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,6 +11,11 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run scene regression tests
+        run: node --test tests/scene-painter.test.cjs
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -22,6 +27,7 @@ jobs:
       - name: Build remote-backend debug APK
         run: bash gradlew :app:assembleDebug -PbaeRemoteOnly=true --stacktrace
       - name: Upload BaeAI APK
+        if: github.ref == 'refs/heads/feature/comfyui-reliability'
         uses: actions/upload-artifact@v4
         with:
           name: BaeAI-v0.1.0-test
