@@ -1,25 +1,17 @@
-# Image Performance Features (v0.2.0)
+# Image performance (v0.2 development)
 
 ## Z-Image Turbo
-- `ZImageTurboSupport` discovers checkpoints, CLIP/text encoders, VAEs and turbo-related nodes via ComfyUI `/object_info`.
-- Classifies models containing "turbo", "zimage" or "z-image" and applies low-step / low-CFG defaults.
-- Dedicated workflow builder used when a turbo model is selected; existing SDXL CheckpointLoader path remains available.
-- Missing nodes or empty model lists are reported clearly.
+The backend discovers compatible split-weight model choices through ComfyUI object_info. The dedicated graph is derived from the official template: https://github.com/Comfy-Org/workflow_templates/blob/main/templates/image_z_image_turbo.json
 
-## GPU coordination (RTX 3060 12GB, Ollama + ComfyUI)
-- `GpuCoordinator` serializes image jobs with a mutex so only one GPU-heavy generation runs at a time.
-- Optional unload of the current Ollama model via `POST /api/generate` with `keep_alive: 0` before image generation.
-- Ollama reloads the model automatically on the next chat request.
-- Network failures during unload are non-fatal; generation continues and surfaces VRAM errors from ComfyUI if they occur.
-- Does not interrupt unrelated server processes.
+Required weights: a Z-Image Turbo diffusion model in diffusion_models, qwen_3_4b.safetensors in text_encoders and ae.safetensors in vae. Required nodes include UNETLoader, CLIPLoader (lumina2), VAELoader, ModelSamplingAuraFlow, EmptySD3LatentImage, ConditioningZeroOut, KSampler and SaveImage. Refresh model discovery after installation. The Turbo entry uses eight steps, CFG 1, res_multistep/simple and shift 3, matching the template. Negative prompt and reference conditioning are not supported on this path. Ordinary checkpoint generation retains its own parameters.
 
-## Image job recovery
-- `ImageJobStore` persists ComfyUI `prompt_id` values in app-private storage.
-- After network loss or app restart the same prompt ID can be polled via `/history/{id}` instead of resubmitting.
-- Prevents duplicate submissions.
+## Shared GPU
+The app serializes its own image jobs and releases the slot on cancellation. It cannot prevent concurrent jobs from other clients or enforce a server-wide GPU limit. Automatic Ollama unload is disabled until a verified, opt-in server configuration is implemented.
 
-## Required server-side notes
-- ComfyUI must expose standard nodes (`CheckpointLoaderSimple`, `KSampler`, `CLIPTextEncode`, `VAEDecode`, `SaveImage`).
-- For true Z-Image Turbo specialized nodes (if present on the host) they are detected; the workflow falls back to standard nodes with turbo-friendly sampling defaults.
-- Ollama API reachable at the configured LLM server URL for optional unload.
-- No credentials or private addresses are committed.
+## Recovery
+The ComfyUI backend stores acknowledged prompt IDs in app-private atomic storage scoped to the server URL, then polls the original job. A repository recovery API allows retrieving that job without POSTing a new prompt. Terminal server errors and successfully delivered images remove the record. Pending records are retained after connection errors, cancellation or timeout. Recovery requires the original configured server and its retained history.
+
+The recovery API is not yet connected to the Studio UI. An ambiguous submission where the server accepts a POST but no ID reaches the client cannot be recovered automatically. No recovered image is automatically inserted into chat.
+
+## Validation
+Android compilation and live ComfyUI tests are required. This document describes the implementation, not a verified device or server result.
