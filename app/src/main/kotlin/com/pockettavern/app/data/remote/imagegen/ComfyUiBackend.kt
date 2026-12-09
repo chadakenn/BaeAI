@@ -8,6 +8,7 @@ import com.pockettavern.app.domain.model.ImageGenBackendType
 import com.pockettavern.app.domain.model.ImageGenCapabilities
 import com.pockettavern.app.domain.model.Result
 import java.io.IOException
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -17,6 +18,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -33,6 +35,7 @@ class ComfyUiBackend(
     override val capabilities = ImageGenCapabilities(
         supportsSamplers = true,
         supportsModels = true,
+        supportsImg2Img = true,
         supportsSteps = true,
         supportsCfgScale = true,
         supportsSeed = true,
@@ -151,6 +154,43 @@ class ComfyUiBackend(
         }
     }
 
+    // Upload only when the user explicitly enables reference-based generation.
+    // The standard ComfyUI input directory retains uploaded files on the selected server.
+    private suspend fun uploadReference(baseUrl: String, base64: String): String {
+        require(base64.length <= 12 * 1024 * 1024) { "Reference image is too large" }
+        val bytes = Base64.decode(base64, Base64.DEFAULT)
+        require(bytes.size in 8..(8 * 1024 * 1024)) { "Invalid reference size" }
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        require(bounds.outWidth in 1..4096 && bounds.outHeight in 1..4096 &&
+            bounds.outMimeType == "image/png") { "Reference must be a PNG up to 4096 pixels per side" }
+        for (node in listOf("LoadImage", "ImageScale", "VAEEncode")) {
+            val request = Request.Builder().url("$baseUrl/object_info/$node").get().build()
+            val info = json.parseToJsonElement(readWithRetry(request).decodeToString()).jsonObject
+            require(info.containsKey(node)) { "ComfyUI is missing required reference node: $node" }
+        }
+        val name = "bae_reference_${UUID.randomUUID()}.png"
+        val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("image", name, bytes.toRequestBody("image/png".toMediaType()))
+            .addFormDataPart("type", "input")
+            .addFormDataPart("overwrite", "false")
+            .build()
+        val request = Request.Builder().url("$baseUrl/upload/image").post(multipart).build()
+        val body = withContext(Dispatchers.IO) {
+            httpClient.newBuilder().retryOnConnectionFailure(false).build()
+                .newCall(request).execute().use { response ->
+                    check(response.isSuccessful) { "Reference upload failed: HTTP ${response.code}" }
+                    response.body?.string() ?: error("Missing reference upload response")
+                }
+        }
+        val uploaded = json.parseToJsonElement(body).jsonObject
+        val filename = uploaded["name"]?.jsonPrimitive?.contentOrNull
+            ?: error("Reference upload returned no filename")
+        val folder = uploaded["subfolder"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        require(filename == name && folder.isEmpty()) { "Unexpected reference upload path" }
+        return filename
+    }
+
     override fun generate(params: ForgeGenerationParams): Flow<GenerationState> = flow {
         emit(GenerationState.Starting)
         var promptId: String? = null
@@ -163,6 +203,11 @@ class ComfyUiBackend(
                 "Select a ComfyUI checkpoint in Image Generation settings first"
             }
             val seed = if (params.seed == -1) (0..Int.MAX_VALUE).random().toLong() else params.seed.toLong()
+            val reference = params.sourceImageBase64?.let {
+                stage = "Preparing reference image"
+                uploadReference(baseUrl, it)
+            }
+            stage = "Submitting image request"
             val workflow = buildDefaultWorkflow(
                 prompt = params.prompt,
                 negativePrompt = params.negativePrompt,
@@ -172,7 +217,9 @@ class ComfyUiBackend(
                 cfgScale = params.cfgScale,
                 sampler = config.sampler.lowercase().replace(" ", "_"),
                 checkpoint = config.sdModel,
-                seed = seed
+                seed = seed,
+                reference = reference,
+                denoise = params.denoisingStrength.coerceIn(0.05f, 0.95f)
             )
             val payload = buildJsonObject { put("prompt", json.parseToJsonElement(workflow)) }
             val request = Request.Builder()
@@ -265,13 +312,36 @@ class ComfyUiBackend(
         cfgScale: Float,
         sampler: String,
         checkpoint: String,
-        seed: Long
+        seed: Long,
+        reference: String? = null,
+        denoise: Float = 0.55f
     ): String {
         // Minimal ComfyUI workflow: CheckpointLoader → KSampler → VAEDecode → SaveImage
         val escapedPrompt = JsonPrimitive(prompt).toString()
         val escapedNeg = JsonPrimitive(negativePrompt).toString()
         val escapedCheckpoint = JsonPrimitive(checkpoint).toString()
         val escapedSampler = JsonPrimitive(sampler).toString()
+        val latentNodes = if (reference == null) """
+            "5": {
+                "class_type": "EmptyLatentImage",
+                "inputs": {"width": $width, "height": $height, "batch_size": 1}
+            }
+        """.trimIndent() else """
+            "10": {
+                "class_type": "LoadImage",
+                "inputs": {"image": ${JsonPrimitive(reference)}}
+            },
+            "11": {
+                "class_type": "ImageScale",
+                "inputs": {"image": ["10", 0], "upscale_method": "lanczos",
+                    "width": $width, "height": $height, "crop": "center"}
+            },
+            "5": {
+                "class_type": "VAEEncode",
+                "inputs": {"pixels": ["11", 0], "vae": ["4", 2]}
+            }
+        """.trimIndent()
+        val effectiveDenoise = if (reference == null) 1f else denoise
         return """
         {
             "3": {
@@ -282,7 +352,7 @@ class ComfyUiBackend(
                     "cfg": $cfgScale,
                     "sampler_name": $escapedSampler,
                     "scheduler": "normal",
-                    "denoise": 1,
+                    "denoise": $effectiveDenoise,
                     "model": ["4", 0],
                     "positive": ["6", 0],
                     "negative": ["7", 0],
@@ -295,14 +365,7 @@ class ComfyUiBackend(
                     "ckpt_name": $escapedCheckpoint
                 }
             },
-            "5": {
-                "class_type": "EmptyLatentImage",
-                "inputs": {
-                    "width": $width,
-                    "height": $height,
-                    "batch_size": 1
-                }
-            },
+            $latentNodes,
             "6": {
                 "class_type": "CLIPTextEncode",
                 "inputs": {
@@ -327,7 +390,7 @@ class ComfyUiBackend(
             "9": {
                 "class_type": "SaveImage",
                 "inputs": {
-                    "filename_prefix": "PocketTavern",
+                    "filename_prefix": "BaeAI",
                     "images": ["8", 0]
                 }
             }
