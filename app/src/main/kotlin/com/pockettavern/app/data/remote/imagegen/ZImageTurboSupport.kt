@@ -4,6 +4,7 @@ import com.pockettavern.app.data.local.SettingsDataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -61,7 +62,7 @@ class ZImageTurboSupport @Inject constructor(
 
     fun classify(name: String): TurboModelInfo {
         val lower = name.lowercase()
-        val turbo = lower.contains("turbo") || lower.contains("zimage") || lower.contains("z-image")
+        val turbo = lower.contains("zimage") || lower.contains("z-image") || lower.contains("z_image")
         return TurboModelInfo(
             name = name,
             isTurbo = turbo,
@@ -116,7 +117,7 @@ class ZImageTurboSupport @Inject constructor(
 
     private suspend fun fetchList(base: String, node: String, field: String): List<String> = try {
         val req = Request.Builder().url("$base/object_info/$node").get().build()
-        val body = withContext(Dispatchers.IO) { httpClient.newCall(req).execute().use { it.body?.string() } } ?: return emptyList()
+        val body = withContext(Dispatchers.IO) { httpClient.newCall(req).execute().use { it.body?.string() } } ?: ""
         json.parseToJsonElement(body).jsonObject[node]?.jsonObject
             ?.get("input")?.jsonObject
             ?.get("required")?.jsonObject
@@ -130,7 +131,7 @@ class ZImageTurboSupport @Inject constructor(
 
     private suspend fun nodeExists(base: String, node: String): Boolean = try {
         val req = Request.Builder().url("$base/object_info/$node").get().build()
-        val body = withContext(Dispatchers.IO) { httpClient.newCall(req).execute().use { it.body?.string() } } ?: return false
+        val body = withContext(Dispatchers.IO) { httpClient.newCall(req).execute().use { it.body?.string() } } ?: ""
         json.parseToJsonElement(body).jsonObject.containsKey(node)
     } catch (_: Exception) {
         false
