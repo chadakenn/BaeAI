@@ -1,0 +1,29 @@
+name: BaeAI Android test APK
+on:
+  push:
+    branches: [feature/comfyui-reliability]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - name: Build remote-backend debug APK
+        run: bash gradlew :app:assembleDebug -PbaeRemoteOnly=true --stacktrace
+      - name: Upload BaeAI APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: BaeAI-v0.1.0-test
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
