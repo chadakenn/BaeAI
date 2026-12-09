@@ -1,0 +1,66 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const source = fs.readFileSync(path.join(__dirname, '../app/src/main/assets/extensions/pt-scene-painter/index.js'), 'utf8');
+function fixture(raw) {
+  const callbacks = {}, inserts = [], requests = [], hidden = [];
+  const context = { chatFileName: 'chat-a', characterKey: 'bae.png',
+    character: { name: 'Bae', description: 'Purple hair' },
+    recentMessages: [
+      {index: 0, text: 'I am sitting on the couch in pink pajamas.', isUser: false},
+      {index: 1, text: 'Send me a picture.', isUser: true},
+      {index: 2, text: 'Now I am in a parked car.', isUser: false}
+    ] };
+  let resolveImage;
+  const PT = {
+    extension_settings: {}, getContext: () => context, log() {}, saveSettings() {},
+    setStatus() {}, registerMessageActions() {}, getCharacterAvatar: () => '',
+    eventSource: { on: (event, cb) => {callbacks[event] = cb;} },
+    events: {MESSAGE_LONG_PRESSED: 'long', CHAT_CHANGED: 'chat', CHARACTER_CHANGED: 'character', BUTTON_CLICKED: 'click'},
+    generateHidden: async prompt => {hidden.push(prompt); return raw;},
+    generateImage: (prompt, options) => {requests.push({prompt, options}); return new Promise(resolve => {resolveImage=resolve;});},
+    insertMessage: (text, options) => inserts.push(options)
+  };
+  vm.runInNewContext(source, {PT});
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  return {context, inserts, requests, hidden, callbacks, flush, finishImage: () => resolveImage('image-bytes'),
+    start(index) {callbacks.long({messageIndex:index});callbacks.click({action:'sp_portrait'});} };
+}
+
+test('historical snapshot excludes later messages and sends structured scene', async () => {
+  const f = fixture(JSON.stringify({appearance:'purple hair',location:'living room couch',outfit:'pink pajamas',unknown:'ignored'}));
+  f.start(1); await f.flush();
+  assert.match(f.hidden[0], /living|couch/);
+  assert.doesNotMatch(f.hidden[0], /parked car/);
+  assert.match(f.requests[0].prompt, /living room couch/);
+  assert.match(f.requests[0].prompt, /pink pajamas/);
+  assert.doesNotMatch(f.requests[0].prompt, /ignored/);
+  f.finishImage(); await f.flush();
+  assert.equal(f.inserts.length,1);
+  assert.equal(f.inserts[0].chatFileName,'chat-a');
+});
+
+test('malformed extraction does not submit an image', async () => {
+  const f = fixture('not json');
+  f.start(1); await f.flush();
+  assert.equal(f.requests.length,0);
+});
+
+test('late result after chat change is not inserted in another chat', async () => {
+  const f = fixture('{"location":"couch"}');
+  f.start(1); await f.flush();
+  f.context.chatFileName='chat-b'; f.callbacks.chat();
+  f.finishImage(); await f.flush();
+  assert.equal(f.inserts.length,0);
+});
+
+test('repeated clicks during active generation submit once', async () => {
+  const f = fixture('{"location":"couch"}');
+  f.start(1); f.start(1); await f.flush();
+  assert.equal(f.requests.length,1);
+  f.finishImage(); await f.flush();
+  assert.equal(f.inserts.length,1);
+});
